@@ -2209,7 +2209,7 @@ private:
             { "small tone",   "Analog chorus : RATE and DIN. / DEPTH, lush watery swirl, tempo sync on the STATUS LED." },
             { "flangerus",    "Chorus and flanger : SPEED, DEPTH, DELAY TIME, REGEN., MODE chorus / flanger and KRAZY Wack'd for vibrato and wild chirps." },
             { "wack",         "Chorus and flanger : SPEED, DEPTH, DELAY TIME, REGEN., MODE chorus / flanger and KRAZY Wack'd for vibrato and wild chirps." },
-            { "phase",        "Phaser : one SPEED knob, with tempo sync." },
+            { "phase",        "Phaser : one SPEED knob, SCRIPT / BLOCK on the PHASE badge, tempo sync on the SYNC LED." },
             { "ring think",   "Ring modulator : metallic, bell-like and robotic tones, with pitch shift." },
             { "echoflex",     "Tape echo : warm tape repeats, AGE for worn tape, tap tempo and DAW sync." },
             { "eight echo",   "Digital delay : 11 modes (analog, tape, shimmer, reverse, glitch...), 40 s looper, tap tempo, DAW sync, 7 memories." },
