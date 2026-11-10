@@ -2187,7 +2187,7 @@ private:
             { "fog z",        "Polyphonic octave generator : sub and upper octaves mixed with your guitar." },
             { "semitones",    "Transposition : play in another key without retuning." },
             { "pipeline",     "Pitch vibrato, with several modulation shapes." },
-            { "small tone",   "Chorus : lush, watery chorus with a single knob." },
+            { "small tone",   "Analog chorus : RATE and DIN. / DEPTH, lush watery swirl, tempo sync on the STATUS LED." },
             { "flangerus",    "Chorus and flanger." },
             { "wack",         "Chorus and flanger." },
             { "phase",        "Phaser : one SPEED knob, with tempo sync." },
