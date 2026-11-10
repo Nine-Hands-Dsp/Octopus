@@ -2194,7 +2194,7 @@ private:
             { "ring think",   "Ring modulator : metallic, bell-like and robotic tones, with pitch shift." },
             { "echoflex",     "Tape echo : warm tape repeats, AGE for worn tape, tap tempo and DAW sync." },
             { "eight echo",   "Digital delay : several delay modes, tap tempo." },
-            { "holyverb",     "Reverb : from small rooms to huge halls." },
+            { "holyverb",     "Reverb : 8 modes from room to church, shimmer and spring, PRE DELAY and TAILS switches, expression pedal." },
             { "freeze",       "Infinite sustain (freeze) and shimmer reverb." },
             { "textural",     "Granular effect : turns your playing into clouds and textures." },
             { "arc",          "Infinite sustain: endless sustain and violin-like swells, NORMAL / HARM / HARM+ voices, bow-flow string display, BOW and HOLD footswitches." },
