@@ -2193,7 +2193,7 @@ private:
             { "phase",        "Phaser : one SPEED knob, with tempo sync." },
             { "ring think",   "Ring modulator : metallic, bell-like and robotic tones, with pitch shift." },
             { "echoflex",     "Tape echo : warm tape repeats, AGE for worn tape, tap tempo and DAW sync." },
-            { "eight echo",   "Digital delay : several delay modes, tap tempo." },
+            { "eight echo",   "Digital delay : 11 modes (analog, tape, shimmer, reverse, glitch...), 40 s looper, tap tempo, DAW sync, 7 memories." },
             { "holyverb",     "Reverb : 8 modes from room to church, shimmer and spring, PRE DELAY and TAILS switches, expression pedal." },
             { "freeze",       "Infinite sustain (freeze) and shimmer reverb." },
             { "textural",     "Granular effect : turns your playing into clouds and textures." },
