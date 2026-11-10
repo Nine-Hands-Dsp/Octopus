@@ -2215,7 +2215,7 @@ private:
             { "eight echo",   "Digital delay : 11 modes (analog, tape, shimmer, reverse, glitch...), 40 s looper, tap tempo, DAW sync, 7 memories." },
             { "holyverb",     "Reverb : 8 modes from room to church, shimmer and spring, PRE DELAY and TAILS switches, expression pedal." },
             { "freeze",       "Infinite sustain (freeze) and shimmer reverb." },
-            { "textural",     "Granular effect : turns your playing into clouds and textures." },
+            { "textural",     "Granular engine : Delay, Auto Freeze and Layers modes, REVERSE, grain PITCH, 9 presets." },
             { "arc",          "Infinite sustain: endless sustain and violin-like swells, NORMAL / HARM / HARM+ voices, bow-flow string display, BOW and HOLD footswitches." },
             { "freakout",     "Controlled feedback : natural guitar feedback at any volume." },
             { "fantomine",    "Theremin voice played from your guitar: gliding, ghostly melodies." },
