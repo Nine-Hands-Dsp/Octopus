@@ -2192,7 +2192,7 @@ private:
             { "wack",         "Chorus and flanger." },
             { "phase",        "Phaser : one SPEED knob, with tempo sync." },
             { "ring think",   "Ring modulator : metallic, bell-like and robotic tones, with pitch shift." },
-            { "echoflex",     "Tape echo : warm repeats with tape colour." },
+            { "echoflex",     "Tape echo : warm tape repeats, AGE for worn tape, tap tempo and DAW sync." },
             { "eight echo",   "Digital delay : several delay modes, tap tempo." },
             { "holyverb",     "Reverb : from small rooms to huge halls." },
             { "freeze",       "Infinite sustain (freeze) and shimmer reverb." },
