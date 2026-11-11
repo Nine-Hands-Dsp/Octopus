@@ -2198,7 +2198,7 @@ private:
             { "octopus",      "FX chain controller for REAPER: the track's effects on a floor-modeler screen, 96 presets, 6 footswitches and MIDI." },
             { "chroma",       "Tuner for guitar and bass: MONO, POLY (all strings at once) and STROBE modes, down to very low tunings." },
             { "ngate",        "Noise gate for guitar and bass: cuts hum and hiss between notes, keeps the attack; LEARN sets the threshold, SOFT / HARD and BASS modes." },
-            { "crycat",       "Wah, played with an expression pedal, the mouse or MIDI." },
+            { "crycat",       "Wah : 6 sweep ranges, Q, PURR (inductor grit), BOOST, MAN / AUTO auto-engage, expression pedal that tilts on screen." },
             { "doorn",        "Distortion : from crunch to thick, saturated high gain." },
             { "peachy",       "Preamp and fuzz : two sounds in one double pedal." },
             { "strong pickle","Fuzz : huge, thick and sustaining fuzz." },
