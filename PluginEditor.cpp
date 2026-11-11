@@ -2203,7 +2203,7 @@ private:
             { "peachy",       "Preamp and fuzz : two sounds in one double pedal." },
             { "strong pickle","Fuzz : huge, thick and sustaining fuzz." },
             { "wharry",       "Pitch shifter : octaves, harmonies and dives with the pedal." },
-            { "fog z",        "Polyphonic octave generator : sub and upper octaves mixed with your guitar." },
+            { "fog z",        "Polyphonic octave generator : -2/-1/+1/+2 octaves on every string, Attack swell, resonant LP filter, Detune, 8 presets on the knob." },
             { "semitones",    "Transposition : play in another key without retuning." },
             { "pipeline",     "Pitch vibrato, with several modulation shapes." },
             { "small tone",   "Analog chorus : RATE and DIN. / DEPTH, lush watery swirl, tempo sync on the STATUS LED." },
