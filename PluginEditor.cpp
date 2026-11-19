@@ -2246,6 +2246,7 @@ private:
             { "wack",         "Chorus and flanger : SPEED, DEPTH, DELAY TIME, REGEN., MODE chorus / flanger and KRAZY Wack'd for vibrato and wild chirps." },
             { "phase",        "Phaser : one SPEED knob, SCRIPT / BLOCK on the PHASE badge, tempo sync on the SYNC LED." },
             { "ring think",   "Ring modulator : ring mod, single-sideband shifter, pitch shift and phaser, 9 presets, carrier tuned to the note you play." },
+            { "space sonar",  "Tape echo and spring reverb : 3 heads, 12-position mode selector, pitch-gliding repeat rate, runaway oscillation, worn tape, tape speed LFO and DAW sync." },
             { "echoflex",     "Tape echo : warm tape repeats, AGE for worn tape, tap tempo and DAW sync." },
             { "eight echo",   "Digital delay : 11 modes (analog, tape, shimmer, reverse, glitch...), 40 s looper, tap tempo, DAW sync, 7 memories." },
             { "holyverb",     "Reverb : 8 modes from room to church, shimmer and spring, PRE DELAY and TAILS switches, expression pedal." },
