@@ -105,6 +105,7 @@ struct ReaperBridge::Api
     int   (*GetPlayStateEx) (void* proj) = nullptr;
     bool  (*SetMediaTrackInfo_Value) (void* track, const char* parm, double v) = nullptr;
     const char* (*GetResourcePath)() = nullptr;
+    bool  (*GetSetMediaTrackInfo_String) (void* track, const char* parm, char* str, bool set) = nullptr;
 
     bool core() const
     {
@@ -200,6 +201,7 @@ void ReaperBridge::resolve()
     getApi (reaper, a.GetPlayStateEx, "GetPlayStateEx");
     getApi (reaper, a.SetMediaTrackInfo_Value, "SetMediaTrackInfo_Value");
     getApi (reaper, a.GetResourcePath, "GetResourcePath");
+    getApi (reaper, a.GetSetMediaTrackInfo_String, "GetSetMediaTrackInfo_String");
 }
 
 // la piste qui héberge CETTE instance (pas les autres pistes du projet) : armée ? REAPER enregistre-t-il ?
@@ -647,12 +649,23 @@ bool ReaperBridge::insertEntries (const juce::Array<EntryInsert>& items, juce::S
 bool ReaperBridge::namedBig (int raw, const char* key, juce::String& out)
 {
     if (api->TrackFX_GetNamedConfigParm == nullptr) return false;
-    for (int size = 1 << 16; size <= (1 << 27); size <<= 2)
+    // v1.18.112 : REAPER répond « faux » quand le tampon est trop petit pour l'état (au lieu de le tronquer) : on
+    // agrandit donc aussi dans ce cas. Avant, l'arrêt au premier « faux » (64 Ko) faisait qu'Ampire et ses captures
+    // NAM (plusieurs centaines de Ko) n'avaient jamais leur état gardé : il était rechargé à chaque changement de preset.
+    // Départ à la taille de la dernière lecture réussie, tampon non effacé (seul le zéro final compte).
+    const int start = juce::jlimit (1 << 16, 1 << 26, juce::nextPowerOfTwo (lastStateSize + lastStateSize / 4 + 1024));
+    for (int size = start; size <= (1 << 26); size <<= 2)
     {
-        juce::HeapBlock<char> buf ((size_t) size, true);
-        if (! api->TrackFX_GetNamedConfigParm (track, raw, key, buf.get(), size)) return false;
+        juce::HeapBlock<char> buf ((size_t) size);
+        buf[0] = 0; buf[size - 1] = 0;
+        const bool ok = api->TrackFX_GetNamedConfigParm (track, raw, key, buf.get(), size);
         const auto len = strnlen (buf.get(), (size_t) size);
-        if ((int) len < size - 1) { out = juce::String (juce::CharPointer_UTF8 (buf.get()), len); return out.isNotEmpty(); }
+        if (ok && (int) len < size - 1)
+        {
+            out = juce::String (juce::CharPointer_UTF8 (buf.get()), len);
+            if (out.isNotEmpty()) lastStateSize = juce::jmax (lastStateSize / 2, (int) len);
+            return out.isNotEmpty();
+        }
     }
     return false;
 }
@@ -746,8 +759,14 @@ bool ReaperBridge::getFxState (int i, juce::String& key, juce::String& data)
 {
     if (! validIndex (i) || i == selfRaw) return false;
     const int raw = i | chainFlag;
-    for (auto* k : { "vst_chunk", "clap_chunk" })
-        if (namedBig (raw, k, data)) { key = k; return true; }
+    // v1.18.112 : seulement la clé qui correspond au format du plugin (un JS n'a pas d'état binaire : on ne fait pas
+    // grossir le tampon pour rien)
+    char nm[256] = {};
+    if (api->TrackFX_GetNamedConfigParm == nullptr || ! api->TrackFX_GetNamedConfigParm (track, raw, "fx_name", nm, (int) sizeof (nm)))
+        api->TrackFX_GetFXName (track, raw, nm, (int) sizeof (nm));
+    const auto type = juce::String (nm).upToFirstOccurrenceOf (":", false, false).trim().toUpperCase();
+    const char* k = type.startsWith ("CLAP") ? "clap_chunk" : (type.startsWith ("VST") || type == "AU" || type == "DX") ? "vst_chunk" : nullptr;
+    if (k != nullptr && namedBig (raw, k, data)) { key = k; return true; }
     // sinon (JS...) : valeurs de tous les paramètres
     juce::StringArray v;
     for (int p = 0; p < numParams (i); ++p) v.add (juce::String (api->TrackFX_GetParamNormalized (track, raw, p), 9));
@@ -795,4 +814,100 @@ juce::Array<InstalledFx> ReaperBridge::installed()
         list.add (f);
     }
     return list;
+}
+
+
+// ------------------------------------------------------------------ v1.18.112 : réserve de plugins
+juce::String ReaperBridge::guidOf (void* tr, int raw)
+{
+    if (auto* g = api->TrackFX_GetFXGUID (tr, raw)) { char gs[64] = {}; api->guidToString (g, gs); return utf8 (gs); }
+    return {};
+}
+
+int ReaperBridge::findGuid (void* tr, const juce::String& guid)
+{
+    if (tr == nullptr || guid.isEmpty()) return -1;
+    const int n = api->TrackFX_GetCount (tr);
+    for (int k = 0; k < n; ++k) if (guidOf (tr, k) == guid) return k;
+    return -1;
+}
+
+// piste de la réserve : une par Octopus (nommée d'après l'identifiant de cet Octopus), cachée, muette, sans envoi au
+// master ; ses plugins sont coupés (REAPER ne les calcule pas) mais restent chargés
+void* ReaperBridge::cacheTrack (bool create)
+{
+    if (! ready() || ! api->presets() || api->GetSetMediaTrackInfo_String == nullptr || selfRaw < 0) return nullptr;
+    const auto self = guidOf (track, selfRaw | chainFlag);
+    if (self.isEmpty()) return nullptr;
+    const auto name = "Octopus cache " + self;
+    const int n = api->CountTracks (project);
+    for (int t = 0; t < n; ++t)
+    {
+        auto* tr = api->GetTrack (project, t);
+        char buf[256] = {};
+        if (tr != nullptr && tr != track && api->GetSetMediaTrackInfo_String (tr, "P_NAME", buf, false) && name == utf8 (buf)) return tr;
+    }
+    if (! create) return nullptr;
+    if (api->InsertTrackInProject != nullptr) api->InsertTrackInProject (project, n, 0);
+    else api->InsertTrackAtIndex (n, false);
+    auto* tr = api->GetTrack (project, n);
+    if (tr == nullptr || tr == track) return nullptr;
+    juce::HeapBlock<char> nb ((size_t) name.getNumBytesAsUTF8() + 1);
+    std::strcpy (nb.get(), name.toRawUTF8());
+    api->GetSetMediaTrackInfo_String (tr, "P_NAME", nb.get(), true);
+    if (api->SetMediaTrackInfo_Value != nullptr)
+        for (auto* p : { "B_SHOWINTCP", "B_SHOWINMIXER", "B_MAINSEND" }) api->SetMediaTrackInfo_Value (tr, p, 0.0);
+    if (api->SetMediaTrackInfo_Value != nullptr) api->SetMediaTrackInfo_Value (tr, "B_MUTE", 1.0);
+    return tr;
+}
+
+bool ReaperBridge::parkFx (int i)
+{
+    if (! validIndex (i) || i == selfRaw) return false;
+    auto* cache = cacheTrack (true);
+    if (cache == nullptr) return false;
+    const int raw = i | chainFlag;
+    const auto guid = guidOf (track, raw);
+    if (api->TrackFX_GetOpen != nullptr && api->TrackFX_GetOpen (track, raw)) api->TrackFX_Show (track, raw, 2);   // fenêtre fermée
+    const int at = api->TrackFX_GetCount (cache);
+    api->TrackFX_CopyToTrack (track, raw, cache, at, true);
+    if (i < selfRaw) --selfRaw;
+    const int k = findGuid (cache, guid);
+    if (k < 0) { locateSelf(); return false; }
+    api->TrackFX_SetEnabled (cache, k, false);                    // réserve : aucun calcul
+    return true;
+}
+
+bool ReaperBridge::unparkFx (const juce::String& guid, int at)
+{
+    auto* cache = cacheTrack (false);
+    const int k = findGuid (cache, guid);
+    if (k < 0 || ! ready()) return false;
+    at = juce::jlimit (0, count(), at);
+    api->TrackFX_CopyToTrack (cache, k, track, at | chainFlag, true);
+    if (at <= selfRaw) ++selfRaw;
+    locateSelf();
+    return true;
+}
+
+void ReaperBridge::dropParked (const juce::String& guid)
+{
+    auto* cache = cacheTrack (false);
+    const int k = findGuid (cache, guid);
+    if (k >= 0) api->TrackFX_Delete (cache, k);
+}
+
+void ReaperBridge::parkedList (juce::StringArray& guids, juce::StringArray& names)
+{
+    guids.clear(); names.clear();
+    auto* cache = cacheTrack (false);
+    if (cache == nullptr) return;
+    const int n = api->TrackFX_GetCount (cache);
+    for (int k = 0; k < n; ++k)
+    {
+        char buf[1024] = {};
+        if (! (api->TrackFX_GetNamedConfigParm != nullptr && api->TrackFX_GetNamedConfigParm (cache, k, "fx_name", buf, (int) sizeof (buf))))
+            api->TrackFX_GetFXName (cache, k, buf, (int) sizeof (buf));
+        guids.add (guidOf (cache, k)); names.add (utf8 (buf));
+    }
 }

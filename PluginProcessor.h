@@ -28,7 +28,8 @@ class ReaperBridge;
 // via l'API de REAPER, même fenêtre fermée.
 class OctopusProcessor : public juce::AudioProcessor,
                          public juce::VST3ClientExtensions,
-                         private juce::Timer
+                         private juce::Timer,
+                         private juce::AsyncUpdater
 {
 public:
     explicit OctopusProcessor (bool demoChain = false);
@@ -150,6 +151,8 @@ private:
     void updateChroma();
 
     void timerCallback() override;
+    void handleAsyncUpdate() override { readMidi(); }   // v1.18.112 : MIDI traité dès son arrivée (plus d'attente du timer)
+    void readMidi();
     void newToken();
     void storeEngineState();
 
@@ -158,8 +161,12 @@ private:
     static juce::File libraryFile();
     void syncLibrary();
     bool banksDirty = false, libInit = false;
+    int libRev = 0;
     int libTick = 0;
-    juce::String libXml;
+    juce::MemoryBlock libBin;                           // v1.18.112 : contenu de la bibliothèque (binaire)
+    std::atomic<bool> libWriting { false };
+    std::shared_ptr<bool> libAlive = std::make_shared<bool> (true);
+    juce::ThreadPool libPool { 1 };
     juce::Time libSeen;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();

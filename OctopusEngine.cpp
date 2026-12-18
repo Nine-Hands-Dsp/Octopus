@@ -1020,7 +1020,7 @@ void OctopusEngine::toggleAssign (int f, const juce::String& guid)
 
 void OctopusEngine::clearAssign (int f)
 {
-    if (juce::isPositiveAndBelow (f, kKeys)) { stompGuids[f].clear(); changed(); }
+    if (juce::isPositiveAndBelow (f, kKeys)) { stompGuids[f].clear(); presetsChanged(); }
 }
 
 // ------------------------------------------------------------------ banks / presets
@@ -1063,7 +1063,7 @@ bool OctopusEngine::save (int idx)
     swSeen.clear();                     // v1.18.109 : états posés par le preset, pas par un clic dans une pédale
     sigLoaded = signature();
     say ("Saved " + label (idx) + "  " + p.name);
-    changed();
+    presetsChanged();
     return true;
 }
 
@@ -1101,13 +1101,13 @@ bool OctopusEngine::load (int idx)
     }
 
     for (auto& e : p.entries) if (e.contains ("nh_split")) { installRouting(); host.ensureChannels (Routing::kChannels); break; }
+    if (reserveOn) syncParked();                        // v1.18.112 : réserve de plugins (piste cachée)
     juce::String err;
     const double loadStart = juce::Time::getMillisecondCounterHiRes();
     const int target = juce::jlimit (0, p.entries.size(), p.selfPos);
     auto chainIdx = [target] (int i) { return i < target ? i : i + 1; };
     juce::Array<int> reload;
     juce::Array<EntryInsert> ins;
-    bool insertsReady = false;
     // v1.18.101 : même chaîne que le preset en cours -> aucune lecture de la piste (elle demande leur état à tous les
     // plugins, Ampire et ses captures compris) : on compare les deux presets enregistrés, on allume / coupe, et on ne
     // recharge que les blocs dont les réglages enregistrés diffèrent
@@ -1153,14 +1153,19 @@ bool OctopusEngine::load (int idx)
                 for (int k = 0; done && k < vp.size(); ++k)
                     if (vp[k] != "-") done = host.setParamReal (chainIdx (i), k, vp[k].getDoubleValue());
                 // v1.18.108 : même plugin, autres réglages : état du preset appliqué sans rechargement
-                if (! done && roleAt (chainIdx (i)) == Routing::none && applyState (chainIdx (i), p, i)) done = true;
+                if (! done && roleAt (chainIdx (i)) == Routing::none && reserveFind (p, i, true) < 0 && ! preferSwap (p, i) && applyState (chainIdx (i), p, i)) done = true;
                 if (! done) { reload.add (i); continue; }
             }
             const bool on = ! ChainChunk::bypassed (p.entries[i]), off = ChainChunk::offline (p.entries[i]);
             if (ChainChunk::bypassed (now[i]) == on) host.setEnabled (chainIdx (i), on);
             if (ChainChunk::offline (now[i]) != off) host.setOffline (chainIdx (i), off);
         }
-        for (int k = reload.size(); --k >= 0;) host.remove (chainIdx (reload[k]));
+        for (int k = reload.size(); --k >= 0;)                   // v1.18.112 : en réserve plutôt que détruit
+        {
+            const int r = reload[k];
+            const bool known = trusted && hasState (presets[(size_t) cur], r);
+            parkOrRemove (chainIdx (r), ChainChunk::typeLine (now[r]), known ? presets[(size_t) cur].states[r] : juce::String());
+        }
     }
     else
     {
@@ -1222,6 +1227,7 @@ bool OctopusEngine::load (int idx)
             FxInfo look; look.original = look.name = ChainChunk::displayName (p.entries[i]);
             const bool routing = Routing::roleOf (look) != Routing::none;
             if (! routing && ! hasState (p, i)) continue;
+            if (! routing && (reserveFind (p, i, true) >= 0 || preferSwap (p, i))) continue;   // v1.18.112 : réserve (voir preferSwap)
             for (int j = 0; j < nowN; ++j)
             {
                 if (keptBy[(size_t) j] >= 0 || ChainChunk::typeLine (now[j]) != ChainChunk::typeLine (p.entries[i])) continue;
@@ -1236,7 +1242,11 @@ bool OctopusEngine::load (int idx)
         {
             if (c == nowSelf) continue;
             const int j = c < nowSelf ? c : c - 1;
-            if (keptBy[(size_t) j] < 0) host.remove (nowChain (j));
+            if (keptBy[(size_t) j] < 0)                          // v1.18.112 : en réserve plutôt que détruit
+            {
+                const bool known = trusted && hasState (presets[(size_t) cur], j);
+                parkOrRemove (nowChain (j), ChainChunk::typeLine (now[j]), known ? presets[(size_t) cur].states[j] : juce::String());
+            }
         }
         for (int c = 0; c <= nowN; ++c)
         {
@@ -1292,12 +1302,19 @@ bool OctopusEngine::load (int idx)
             else if (ChainChunk::offline (now[j]) != off) host.setOffline (k, off);
         }
         for (int i = 0; i < presN; ++i) if (keepOf[(size_t) i] < 0) reload.add (i);
-        for (auto i : reload) ins.add ({ p.entries[i], chainIdx (i) });
-        insertsReady = true;
     }
     }   // ! fast
 
-    if (! insertsReady) for (auto i : reload) ins.add ({ p.entries[i], chainIdx (i) });
+    // v1.18.112 : effets à remettre, dans l'ordre de la chaîne : depuis la réserve quand elle les a (instantané), sinon
+    // chargés. Un effet pris dans la réserve va à sa place moins le nombre d'effets plus haut encore à charger.
+    reload.sort();
+    juce::Array<int> fromReserve;
+    for (auto i : reload)
+    {
+        const int r = reserveFind (p, i, preferSwap (p, i));     // plugin lourd : seulement un exemplaire déjà dans l'état voulu
+        if (r >= 0 && unparkInto (r, chainIdx (i) - ins.size(), p, i)) { fromReserve.add (i); continue; }
+        ins.add ({ p.entries[i], chainIdx (i) });
+    }
     const bool ok = host.insertEntries (ins, err);
     host.endUndo ("preset " + label (idx));
 
@@ -1328,7 +1345,7 @@ bool OctopusEngine::load (int idx)
     {
         // temps du changement sur la ligne d'état, et les blocs rechargés (ce sont eux qui prennent du temps)
         juce::StringArray rl;
-        for (auto i : reload) rl.addIfNotAlreadyThere (FxCat::shortName (ChainChunk::displayName (p.entries[i])));
+        for (auto i : reload) if (! fromReserve.contains (i)) rl.addIfNotAlreadyThere (FxCat::shortName (ChainChunk::displayName (p.entries[i])));
         const int ms = (int) std::lround (juce::Time::getMillisecondCounterHiRes() - loadStart);
         say (label (idx) + "  " + displayName (idx) + "   " + juce::String (ms) + " ms"
              + (rl.isEmpty() ? juce::String() : "  (reloaded : " + rl.joinIntoString (", ") + ")"));
@@ -1375,7 +1392,13 @@ bool OctopusEngine::fastSwitch (int idx, juce::Array<int>& reload)
         // (Ampire et ses captures compris) : c'était ~1 s pour passer d'une voie à l'autre.
         else if (roleAt (ci (i)) != Routing::none && ChainChunk::sameJsExceptSliders (sa, sp)) { keep.add (i); sliders.add (i); }
         // v1.18.108 : même plugin, autres réglages : il reçoit l'état du preset sans être rechargé
-        else if (roleAt (ci (i)) == Routing::none && hasState (p, i)) { if (applyState (ci (i), p, i)) keep.add (i); else reload.add (i); }
+        // v1.18.112 : sauf si la réserve a ce plugin déjà dans l'état voulu (échange instantané, rien à recharger)
+        else if (roleAt (ci (i)) == Routing::none && hasState (p, i))
+        {
+            if (reserveFind (p, i, true) >= 0 || preferSwap (p, i)) reload.add (i);
+            else if (applyState (ci (i), p, i)) keep.add (i);
+            else reload.add (i);
+        }
         else reload.add (i);
     }
     reload.sort();
@@ -1398,7 +1421,11 @@ bool OctopusEngine::fastSwitch (int idx, juce::Array<int>& reload)
         }
         if (fx.getReference (c).offline != off) host.setOffline (c, off);
     }
-    for (int k = reload.size(); --k >= 0;) host.remove (ci (reload[k]));
+    for (int k = reload.size(); --k >= 0;)                       // v1.18.112 : en réserve plutôt que détruit
+    {
+        const int r = reload[k];
+        parkOrRemove (ci (r), ChainChunk::typeLine (a.entries[r]), hasState (a, r) ? a.states[r] : juce::String());
+    }
     return true;
 }
 
@@ -1406,7 +1433,7 @@ void OctopusEngine::rename (int idx, const juce::String& n)
 {
     auto& p = presets[(size_t) juce::jlimit (0, kPresets - 1, idx)];
     p.name = n.trim().substring (0, 40);
-    changed();
+    presetsChanged();
 }
 
 void OctopusEngine::clear (int idx)
@@ -1424,7 +1451,7 @@ void OctopusEngine::paste (int idx)
     idx = juce::jlimit (0, kPresets - 1, idx);
     presets[(size_t) idx] = clip;
     say ("Pasted into " + label (idx));
-    changed();
+    presetsChanged();
 }
 
 void OctopusEngine::swapPresets (int a, int b)
@@ -1433,7 +1460,7 @@ void OctopusEngine::swapPresets (int a, int b)
     if (a == b) return;
     std::swap (presets[(size_t) a], presets[(size_t) b]);
     if (cur == a) cur = b; else if (cur == b) cur = a;
-    changed();
+    presetsChanged();
 }
 
 // ------------------------------------------------------------------ MIDI
@@ -1518,7 +1545,7 @@ void OctopusEngine::paramInput (int t, float v)
 }
 
 // ------------------------------------------------------------------ état
-juce::ValueTree OctopusEngine::presetToTree (const Preset& p, int idx)
+juce::ValueTree OctopusEngine::presetToTree (const Preset& p, int idx, bool withStates)
 {
     juce::ValueTree t ("PRESET");
     t.setProperty ("idx", idx, nullptr);
@@ -1538,7 +1565,7 @@ juce::ValueTree OctopusEngine::presetToTree (const Preset& p, int idx)
     {
         juce::ValueTree fxT ("FX");
         fxT.setProperty ("chunk", p.entries[i], nullptr);
-        if (hasState (p, i)) fxT.setProperty ("state", p.states[i], nullptr);
+        if (withStates && hasState (p, i)) fxT.setProperty ("state", p.states[i], nullptr);
         t.appendChild (fxT, nullptr);
     }
     return t;
@@ -1584,15 +1611,15 @@ void OctopusEngine::setFsColour (int fs, juce::uint32 c)
     fsCol[(size_t) fs] = c;
     if (fs < kSlots)                                          // la couleur de la lettre vaut pour ce preset dans toutes les banks
         for (int i = fs; i < kPresets; i += kSlots) presets[(size_t) i].colour = 0;
-    changed();
+    presetsChanged();
 }
 
-juce::ValueTree OctopusEngine::banksTree() const
+juce::ValueTree OctopusEngine::banksTree (bool withStates) const
 {
     juce::ValueTree t ("OCTOPUS_BANKS");
     t.setProperty ("version", 2, nullptr);                    // 2 : 6 presets par bank (A-F)
     for (int i = 0; i < kPresets; ++i)
-        if (presets[(size_t) i].saved || presets[(size_t) i].colour != 0) t.appendChild (presetToTree (presets[(size_t) i], i), nullptr);
+        if (presets[(size_t) i].saved || presets[(size_t) i].colour != 0) t.appendChild (presetToTree (presets[(size_t) i], i, withStates), nullptr);
     // v1.18.104 : couleurs A-F communes à tous les presets et toutes les banks (bibliothèque partagée, export)
     for (int f = 0; f < kFs; ++f) t.setProperty ("fsColour" + juce::String (f), juce::String::toHexString ((int) fsCol[(size_t) f]), nullptr);
     return t;
@@ -1612,7 +1639,7 @@ bool OctopusEngine::importBanks (const juce::ValueTree& t)
     readFsColours (t);
     cur = -1; sigLoaded = {};
     say ("Banks imported");
-    changed();
+    presetsChanged();
     return true;
 }
 
@@ -1634,8 +1661,9 @@ void OctopusEngine::replacePresets (const juce::ValueTree& t)
 
 juce::ValueTree OctopusEngine::toTree() const
 {
-    auto t = banksTree();
-    t = t.createCopy();
+    // v1.18.112 : l'état des plugins (cache pour changer de preset sans recharger) reste dans la bibliothèque partagée ;
+    // le projet n'en garde pas de copie (état d'Octopus deux fois plus léger : REAPER le relit avec la piste)
+    auto t = banksTree (false);
     juce::ValueTree root ("OCTOPUS");
     root.setProperty ("version", 2, nullptr);
     root.setProperty ("mode", (int) md, nullptr);
@@ -1759,10 +1787,15 @@ juce::String OctopusEngine::readState (int chainIndex)
 
 bool OctopusEngine::applyState (int chainIndex, const Preset& p, int i)
 {
+    const double t0 = juce::Time::getMillisecondCounterHiRes();
     if (! hasState (p, i)) return false;
     const auto& s = p.states[i];
     const int nl = s.indexOfChar ('\n');
-    return host.setFxState (chainIndex, s.substring (0, nl), s.substring (nl + 1));
+    const bool ok = host.setFxState (chainIndex, s.substring (0, nl), s.substring (nl + 1));
+    // v1.18.112 : temps mis par ce plugin pour prendre un état (Ampire : charger une capture NAM). Au-delà de 40 ms,
+    // on préfère garder deux exemplaires (un en réserve, déjà dans l'autre état) : les allers-retours deviennent instantanés
+    if (ok) retuneMs[ChainChunk::typeLine (p.entries[i])] = juce::Time::getMillisecondCounterHiRes() - t0;
+    return ok;
 }
 
 void OctopusEngine::fillStates (int idx)
@@ -1780,7 +1813,7 @@ void OctopusEngine::fillStates (int idx)
         const auto st = readState (i < self ? i : i + 1);
         if (st.isNotEmpty()) { p.states.set (i, st); any = true; }
     }
-    if (any) changed();                                            // gardé dans la bibliothèque des presets
+    if (any) presetsChanged();                                            // gardé dans la bibliothèque des presets
 }
 
 
@@ -1794,14 +1827,95 @@ void OctopusEngine::finishOnStates (const Preset& p)
     if (fx.size() != n + 1) return;
     const int self = juce::jlimit (0, n, p.selfPos);
     if (! fx.getReference (self).isSelf) return;
+    bool touched = false;
     for (int i = 0; i < n; ++i)
     {
         const int c = i < self ? i : i + 1;
         if (roleAt (c) != Routing::none) continue;
         const bool on = p.onStates.size() == n ? p.onStates[i] == "1" : ! ChainChunk::bypassed (p.entries[i]);
+        // v1.18.112 : seulement ce qui n'est pas déjà dans le bon état (aucun appel à REAPER ni au plugin sinon)
         bool inv = false;
-        if (pedalBypassParam (c, inv) >= 0) setOn (c, on);
-        else if (host.info (c).enabled != on) host.setEnabled (c, on);
+        const int sp = pedalBypassParam (c, inv);
+        const bool en = host.info (c).enabled;
+        const bool wantEn = sp >= 0 && usesPedalBypass (c) ? true : on;
+        const bool swOk = sp < 0 || ((host.getParam (c, sp) >= 0.5) != inv) == on;
+        if (en == wantEn && swOk) continue;
+        if (sp >= 0) setOn (c, on);
+        else host.setEnabled (c, on);
+        touched = true;
     }
+    if (touched) refreshNow();
+}
+
+
+// ------------------------------------------------------------------ v1.18.112 : réserve de plugins
+void OctopusEngine::syncParked()
+{
+    juce::StringArray g, n;
+    host.parkedList (g, n);
+    parked.erase (std::remove_if (parked.begin(), parked.end(), [&g] (const Parked& x) { return ! g.contains (x.guid); }), parked.end());
+    for (int k = 0; k < g.size(); ++k)                           // réserve retrouvée à l'ouverture du projet : état inconnu
+        if (std::none_of (parked.begin(), parked.end(), [&] (const Parked& x) { return x.guid == g[k]; }))
+            parked.push_back ({ g[k], n[k], {}, {}, 0.0 });
+}
+
+void OctopusEngine::emptyReserve()
+{
+    syncParked();
+    for (auto& x : parked) host.dropParked (x.guid);
+    parked.clear();
+}
+
+void OctopusEngine::parkOrRemove (int c, const juce::String& typeLine, const juce::String& state)
+{
+    const auto f = host.info (c);
+    const bool js = typeLine.startsWith ("<JS") || f.name.startsWith ("JS");
+    if (reserveOn && ! js && Routing::roleOf (f) == Routing::none && host.parkFx (c))
+    {
+        parked.push_back ({ f.guid, f.original, typeLine, state, juce::Time::getMillisecondCounterHiRes() });
+        while ((int) parked.size() > kReserveMax)              // réserve pleine : le plus ancien est détruit
+        {
+            auto old = std::min_element (parked.begin(), parked.end(), [] (const Parked& a, const Parked& b) { return a.used < b.used; });
+            host.dropParked (old->guid);
+            parked.erase (old);
+        }
+        return;
+    }
+    host.remove (c);
+}
+
+// plugin de la réserve pour l'effet i du preset : d'abord le même plugin dans le même état (aucun réglage à faire),
+// puis (exactOnly = false) le même plugin autrement réglé, si l'état du preset est connu
+int OctopusEngine::reserveFind (const Preset& p, int i, bool exactOnly) const
+{
+    if (! reserveOn || ! juce::isPositiveAndBelow (i, p.entries.size())) return -1;
+    const auto tl = ChainChunk::typeLine (p.entries[i]);
+    const auto dn = ChainChunk::displayName (p.entries[i]);
+    const bool st = hasState (p, i);
+    if (st)
+        for (int k = 0; k < (int) parked.size(); ++k)
+            if (parked[(size_t) k].typeLine == tl && parked[(size_t) k].state == p.states[i]) return k;
+    if (exactOnly || ! st) return -1;
+    for (int k = 0; k < (int) parked.size(); ++k)
+    {
+        const auto& x = parked[(size_t) k];
+        if (x.typeLine == tl || (x.typeLine.isEmpty() && x.name == dn)) return k;
+    }
+    return -1;
+}
+
+bool OctopusEngine::unparkInto (int k, int at, const Preset& p, int i)
+{
+    if (! juce::isPositiveAndBelow (k, (int) parked.size())) return false;
+    const auto x = parked[(size_t) k];
+    parked.erase (parked.begin() + k);
+    if (! host.unparkFx (x.guid, at)) return false;
     refreshNow();
+    if (! (hasState (p, i) && x.state == p.states[i]) && ! applyState (at, p, i))
+    {
+        host.remove (at);                                        // état non applicable : rechargé normalement
+        return false;
+    }
+    if (ChainChunk::offline (p.entries[i])) host.setOffline (at, true);
+    return true;
 }
