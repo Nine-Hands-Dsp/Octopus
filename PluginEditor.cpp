@@ -100,6 +100,7 @@ namespace
     const char* const kChips[] = { "All", "Favorites", "NINE HANDS | DSP", "VST3", "VST", "CLAP", "JS", "AU" };
     constexpr int kNumChips = 8;
     constexpr int kChipFavourites = 1;
+    constexpr int kChipNineHands = 2;                 // onglet ouvert par défaut à l'ajout d'un effet
 
     struct Btn { Rectangle<float> r; int id; String text; bool active = false; bool enabled = true; };
 }
@@ -148,6 +149,11 @@ public:
         addChildComponent (renameEd);
 
         styleEditor (headerNameEd, "Preset name");
+        // renommage dans l'en-tête : le texte reste exactement à la place du nom (pas de cadre ni de fond)
+        headerNameEd.getProperties().remove ("roundBg");
+        for (auto id : { TextEditor::backgroundColourId, TextEditor::outlineColourId, TextEditor::focusedOutlineColourId, TextEditor::shadowColourId })
+            headerNameEd.setColour (id, Colours::transparentBlack);
+        headerNameEd.setBorder ({});
         headerNameEd.onReturnKey = [this] { commitHeaderName(); };
         headerNameEd.onEscapeKey = [this] { headerRenaming = false; headerNameEd.setVisible (false); askRepaint (screenPx()); };
         headerNameEd.onFocusLost = [this] { commitHeaderName(); };
@@ -172,6 +178,7 @@ public:
         favs = OctoSettings::favourites();
         overlay = Overlay::browser;
         insertPos = blockPos;
+        chip = kChipNineHands;                        // ajout d'une pédale : dossier NINE HANDS | DSP d'abord
         listScroll = 0; listPos = 0.0f;
         picked.clear();
         eng.installedList();
@@ -504,9 +511,14 @@ private:
             renameEd.setFont (font (tfMedium, 18.0f));
             renameEd.setIndents (roundToInt (S (8.0f)), jmax (0, roundToInt ((S (36.0f) - h) * 0.5f) - 1));
         }
-        headerNameEd.setBounds (S (headerNameRect()).toNearestInt());
-        headerNameEd.setFont (font (tfMedium, 24.0f));
-        headerNameEd.setIndents (roundToInt (S (6.0f)), jmax (0, roundToInt ((S (36.0f) - 24.0f * s) * 0.5f) - 1));
+        {   // même police, même position que le nom affiché (drawText centredLeft dans headerNameRect)
+            const auto nr = S (headerNameRect());
+            const auto nf = font (tfBold, 24.0f);
+            headerNameEd.setBounds (nr.toNearestInt());
+            headerNameEd.setFont (nf);
+            headerNameEd.applyFontToAllText (nf);
+            headerNameEd.setIndents (0, jmax (0, roundToInt ((nr.getHeight() - nf.getHeight()) * 0.5f)));
+        }
         presetNameEd.setBounds (S (Rectangle<float> (104.0f, 132.0f, 540.0f, 36.0f)).toNearestInt());
         presetNameEd.setFont (font (tfMedium, 18.0f));
         presetNameEd.setIndents (roundToInt (S (8.0f)), jmax (0, roundToInt ((S (36.0f) - h) * 0.5f) - 1));
@@ -2265,6 +2277,22 @@ private:
             { "screamer",     "Overdrive : smooth mid-hump drive and boost." },
             { "omi",          "Guitar to MIDI converter : turns single notes into MIDI notes, velocity and pitch bend to play a bass VST or a synth, tracking 7 and 8 strings down to A0 (SENS threshold, DYN, BEND, TRANS); fast string-to-string tracking (attack seen in level and pick brightness), octave hold for octave riffs; in REAPER it creates the MIDI instrument track on insert, low notes folded into the bass range." },
             { "coilmines",    "Pickup modeler: puts one of 58 measured pickups in place of the guitar's own pickup, neck, bridge or both, with A/B sets, Morph, named guitar profiles, an intensify range on Morph and a profile of your own pickup, by listening to you play or by a sweep through an earbud laid on the pickup." },
+            { "breath",       "Dynamic high-end enhancer : adds air and presence to vocals, guitars and mixes without harshness." },
+            { "hush",         "Real-time noise reduction for guitar: removes background hiss and hum while you play, without the choppy feel of a noise gate." },
+            { "patina",       "Lo-fi colour : noise, wobble, distortion, digital, space and magnetic modules to age any sound." },
+            { "509",          "500-series strip: console preamp, compressor, EQ and limiter (PreMix, CompMix, QMix, LMix) in one rack." },
+            { "backdraft",    "One-click riser: reverse reverb swells that build up into the next hit." },
+            { "grinder",      "Compressor : from transparent levelling to crushed, distorted room sounds." },
+            { "lascaux",      "Studio reverb rack: halls, plates, rooms and classic digital reverbs." },
+            { "loudmix",      "LUFS loudness meter: integrated, short-term and momentary loudness and true peak, to mix to a target." },
+            { "lmix",         "Studio limiter: loudness and peak control with a true-peak ceiling, from transparent to punchy." },
+            { "mastermix",    "All-in-one mastering: EQ, compression, console colour and limiting from the QMix, CompMix, PreMix and LMix engines." },
+            { "premix",       "Console preamp: Vintage and Punch colours, drive and character on every track." },
+            { "qmix",         "Parametric EQ : bands drawn on a live spectrum, clean and precise." },
+            { "compmix",      "Optical compressor with a multiband mode." },
+            { "spindeck",     "DJ deck for REAPER played with an ION Discover DJ controller: scratch, pitch and mixing." },
+            { "timeless",     "Super delay gathering famous delays, from stompboxes to studio racks." },
+            { "tolana",       "Tape and lo-fi: cassette, tape and reel-to-reel character, with wow, flutter and saturation." },
             { "stereo width", "Stereo width: from mono to wide stereo." } };
         const auto n = shortName.toLowerCase();
         for (auto& x : d) if (n.contains (x.first)) return x.second;

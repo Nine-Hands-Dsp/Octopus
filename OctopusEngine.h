@@ -26,6 +26,9 @@ public:
         juce::uint32 colour = 0;            // couleur du preset (0 = celle de son footswitch)
         juce::StringArray onStates;         // "1" / "0" par effet : ON / OFF tel qu'enregistré (bypass de la pédale compris)
         int semi = -1;                      // Semitones enregistré avec ce preset (indice du preset Semitones), -1 = transposition globale
+        // v1.18.108 : état de chaque plugin tel que REAPER le donne ("vst_chunk\n<base64>" / "clap_chunk\n..."), vide si
+        // inconnu : permet de régler un plugin déjà chargé sur ce preset sans le recharger (ni relire la piste)
+        juce::StringArray states;
     };
 
     explicit OctopusEngine (ChainHost& host);
@@ -85,6 +88,8 @@ public:
     bool unsplit (int g);                            // voies remises en série
     double mixValue (int g, int lane, int what) const;   // Routing::MixParam, valeurs réelles (dB, pan -100..100, 0 / 1)
     void setMix (int g, int lane, int what, double value);
+    double mixGet (int fxIndex, int lane, int what) const;
+    void mixPut (int fxIndex, int lane, int what, double v);
     bool isFolded (int g) const;
     // footswitch « A <-> B » d'un groupe : chaque appui ne laisse entendre qu'une voie (A, puis B, puis C...) ; les autres
     // sont coupées dans le mixeur (fondu de 10 ms, sans clic). Assignation : toggleAssign (fs, swapKey (g)).
@@ -131,7 +136,8 @@ public:
 
     // couleur de chaque footswitch (lettre lumineuse et case de l'écran en mode PRESET)
     juce::uint32 fsColour (int fs) const { return fsCol[(size_t) juce::jlimit (0, kFs - 1, fs)]; }
-    void setFsColour (int fs, juce::uint32 c) { fsCol[(size_t) juce::jlimit (0, kFs - 1, fs)] = c; changed(); }
+    void setFsColour (int fs, juce::uint32 c);              // v1.18.104 : vaut pour toutes les banks (couleur propre des presets de cette lettre retirée)
+    void readFsColours (const juce::ValueTree& banks);
     // couleur d'un preset : la sienne si elle a été choisie, sinon celle de son footswitch
     juce::uint32 presetColour (int idx) const
     {
@@ -174,6 +180,7 @@ public:
 
     juce::ValueTree banksTree() const;                  // export d'un fichier de banks
     bool importBanks (const juce::ValueTree& t);
+    void replacePresets (const juce::ValueTree& t);    // v1.18.102 : bibliothèque commune à tous les Octopus
 
     // ---- MIDI
     void midiCc (int channel, int cc, int value);      // depuis la file du processeur (thread de messages)
@@ -249,11 +256,26 @@ private:
 
     struct BypassInfo { int param = -1; bool invert = false; };
     std::map<juce::String, BypassInfo> bypassCache;      // par instance (guid)
+    // v1.18.109 : dernier état vu (case REAPER, interrupteur de la pédale) des blocs coupés par REAPER, pour que le
+    // bouton de la pédale garde sa fonction : on suit ses changements au lieu de le remettre sur ON
+    struct SwSeen { bool enabled = true, sw = true; };
+    std::map<juce::String, SwSeen> swSeen;
+    bool inLoad = false;
+    void finishOnStates (const Preset& p);
     std::map<juce::String, int> bypassPrefs;              // par plugin (nom d'origine)
     void setOn (int chainIndex, bool on);
+    static bool keepsTrails (const juce::String& plugin);      // delays / reverbs : pédale par défaut (queues)
     bool usesPedalBypassFor (const FxInfo& f, int chainIndex, bool& invert);                 // ON / OFF selon le mode de bypass du bloc (sans point d'annulation)
 
     juce::String signature() const;
+    bool fastSwitch (int idx, juce::Array<int>& reload);   // v1.18.101 : changement sans lecture de la piste
+    // v1.18.108 : la piste a toujours la chaîne du preset en cours (mêmes effets, même ordre) : on peut s'y fier sans la relire
+    bool trustCurrent() const;
+    static bool hasState (const Preset& p, int i) { return juce::isPositiveAndBelow (i, p.states.size()) && p.states[i].containsChar ('\n'); }
+    bool applyState (int chainIndex, const Preset& p, int i);
+    juce::String readState (int chainIndex);
+    void fillStates (int idx);              // états des plugins du preset chargé, lus quand tout est calme
+    int fillIdx = -1; double fillAt = 0.0;
     void changed();                                     // l'état sauvé a changé
     void trigger (int target);
     int chainIndexForBlock (int blockPos) const;        // indice REAPER où insérer pour être à cette position de bloc

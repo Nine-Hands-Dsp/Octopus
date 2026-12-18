@@ -93,6 +93,12 @@ private:
     // MIDI reçu par le thread audio -> file sans verrou -> thread de messages (jamais d'appel à l'hôte en audio)
     struct MidiEv { juce::uint8 type, channel, number, value; double atMs; };     // type 0 = CC, 1 = Program Change ; atMs = heure d'arrivée
     juce::AbstractFifo midiFifo { 512 };
+    // v1.18.110 : MIDI destiné à Octopus (Program Change des presets, CC appris par ses footswitches) : il s'arrête ici.
+    // Avant, il continuait vers les pédales : un Program Change faisait charger un preset d'usine à Wharry (qui se
+    // rallumait) ou à Eight Echo, d'où un pitch / un delay entendus sans rien avoir activé.
+    std::atomic<bool> eatPc { true }, eatAllCc { false };
+    std::array<std::atomic<bool>, 128> eatCc {};
+    juce::MidiBuffer passMidi;
     // CC envoyés aux effets suivants par les doubles appuis (thread de messages -> thread audio, sans verrou)
     juce::AbstractFifo outFifo { 64 };
     std::array<juce::uint8, 64> outCc {};
@@ -101,6 +107,12 @@ private:
     // état sauvé avec le projet : copie tenue à jour sur le thread de messages, lue par getStateInformation
     juce::CriticalSection stateLock;        // jamais pris par le thread audio
     juce::ValueTree engineState;
+    // v1.18.100 : état déjà compressé, rendu tel quel tant que rien n'a changé. REAPER le demande à chaque lecture
+    // de la piste et à chaque point d'annulation : recompresser les 96 presets (chaînes complètes) à chaque fois
+    // ralentissait chaque changement de preset
+    int engineGen = 0;
+    juce::MemoryBlock stateBlob;
+    juce::String stateKey;
     juce::ValueTree pendingEngineState;     // reçu par setStateInformation hors du thread de messages
 
     // accordeur (moteur de CHROMA) : le thread audio copie le son dans une file sans verrou, un thread d'analyse
@@ -140,6 +152,15 @@ private:
     void timerCallback() override;
     void newToken();
     void storeEngineState();
+
+    // v1.18.102 : presets et banks communs à tous les Octopus : fichier banks.octobank du dossier de l'utilisateur,
+    // écrit dès qu'un preset change (nom, chaîne, couleur...) et relu quand un autre Octopus l'a modifié
+    static juce::File libraryFile();
+    void syncLibrary();
+    bool banksDirty = false, libInit = false;
+    int libTick = 0;
+    juce::String libXml;
+    juce::Time libSeen;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OctopusProcessor)

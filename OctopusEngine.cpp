@@ -54,6 +54,7 @@ void OctopusEngine::tick()
     // relecture de la chaîne ~7 fois par seconde : ce que l'utilisateur fait directement dans REAPER apparaît aussi
     if (++tickCount % 4 == 0) refreshNow();
     if (pendingFs >= 0 && juce::Time::getMillisecondCounterHiRes() - pendingAt >= kComboMs) pendingFs = -1;   // plus de double appui possible
+    if (fillIdx >= 0 && juce::Time::getMillisecondCounterHiRes() >= fillAt) { const int f = fillIdx; fillIdx = -1; fillStates (f); }
     if (! msg.isEmpty() && juce::Time::getMillisecondCounterHiRes() >= msgUntil) { msg = {}; ++gen; }
 }
 
@@ -69,10 +70,43 @@ void OctopusEngine::refreshNow()
         for (int i = 0; i < n; ++i)
         {
             auto& f = now.getReference (i);
-            if (f.isSelf || ! f.enabled || Routing::roleOf (f) != Routing::none) continue;
+            if (f.isSelf || Routing::roleOf (f) != Routing::none) continue;
             bool inv = false;
             const bool pedal = usesPedalBypassFor (f, i, inv);
-            if (pedal) { const int p = bypassCache[f.guid].param; const bool v = host.getParam (i, p) >= 0.5; f.enabled = inv ? ! v : v; }
+            const int p = bypassCache[f.guid].param;
+            if (pedal) { if (f.enabled) { const bool v = host.getParam (i, p) >= 0.5; f.enabled = inv ? ! v : v; } continue; }
+            if (p < 0) continue;                                 // pas d'interrupteur : case REAPER seule
+            if (inLoad) { if (f.enabled) f.enabled = (host.getParam (i, p) >= 0.5) != inv; continue; }   // preset en cours de rappel
+            // v1.18.109 : bloc coupé par REAPER. L'interrupteur de la pédale et la case REAPER vont ensemble (OFF = pédale
+            // éteinte ET plus aucun calcul), et le bouton de la pédale garde sa fonction dans les deux sens :
+            //   bouton coupé dans la pédale           -> la case REAPER se décoche (plus de calcul) ;
+            //   bouton rallumé dans la pédale         -> la case se recoche ;
+            //   case recochée dans REAPER             -> l'interrupteur de la pédale se rallume ;
+            //   case décochée dans REAPER             -> l'interrupteur s'éteint (la pédale affiche OFF).
+            // (1.18.106 remettait l'interrupteur sur ON à chaque coupure : le bouton de la pédale ne rallumait plus rien)
+            const bool sw = (host.getParam (i, p) >= 0.5) != inv;
+            bool en = f.enabled, nsw = sw;
+            auto seen = swSeen.find (f.guid);
+            const bool wasOff = seen != swSeen.end() && ! seen->second.enabled && ! seen->second.sw;
+            if (en && ! sw)
+            {
+                if (wasOff) nsw = true;                          // recoché dans REAPER : on rallume la pédale
+                else en = false;                                 // coupé dans la pédale : REAPER ne calcule plus
+            }
+            else if (! en && sw)
+            {
+                if (wasOff) en = true;                           // rallumé dans la pédale
+                else nsw = false;                                // décoché dans REAPER : la pédale affiche OFF
+            }
+            if (en != f.enabled || nsw != sw)
+            {
+                host.beginUndo();
+                if (nsw != sw) host.setParam (i, p, nsw != inv ? 1.0 : 0.0);
+                if (en != f.enabled) host.setEnabled (i, en);
+                host.endUndo (juce::String (en && nsw ? "enable " : "bypass ") + FxCat::shortName (f.name));
+            }
+            f.enabled = en && nsw;
+            swSeen[f.guid] = { en, nsw };
         }
     }
     const int rs = r ? host.recState() : 0;
@@ -166,7 +200,19 @@ bool OctopusEngine::usesPedalBypassFor (const FxInfo& f, int i, bool& invert)
     }
     invert = it->second.invert;
     if (it->second.param < 0) return false;
-    return bypassPref (f.original) != bypassReaper;
+    const int pref = bypassPref (f.original);
+    if (pref != bypassAuto) return pref == bypassPedal;
+    return keepsTrails (f.original);
+}
+
+// mode automatique : seuls les effets à queue (delays, reverbs, freeze) gardent l'interrupteur de la pédale,
+// pour que répétitions et reverb s'éteignent naturellement ; tous les autres sont coupés par REAPER (plus aucun calcul)
+bool OctopusEngine::keepsTrails (const juce::String& plugin)
+{
+    const int k = FxCat::classify (plugin);
+    if (k == FxCat::delay || k == FxCat::reverb) return true;
+    const auto n = FxCat::shortName (plugin).toLowerCase();
+    return n.contains ("freeze") || n.contains ("shimmer") || n.contains ("textur") || n.contains ("backdraft");
 }
 
 int OctopusEngine::pedalBypassParam (int i, bool& invert)
@@ -224,7 +270,14 @@ void OctopusEngine::setOn (int i, bool on)
         if (! host.info (i).enabled) host.setEnabled (i, true);
         host.setParam (i, p, (on != inv) ? 1.0 : 0.0);
     }
-    else host.setEnabled (i, on);
+    else
+    {
+        // v1.18.109 : interrupteur de la pédale et case REAPER ensemble, pour que le bouton de la pédale reste utilisable
+        const int p = pedalBypassParam (i, inv);
+        if (p >= 0) host.setParam (i, p, (on != inv) ? 1.0 : 0.0);
+        host.setEnabled (i, on);
+        if (p >= 0) swSeen[fx.getReference (i).guid] = { on, on };
+    }
 }
 
 void OctopusEngine::setEnabled (int i, bool on)
@@ -449,6 +502,12 @@ void OctopusEngine::syncGroups()
         const int n = (int) g.lanes.size();
         auto put = [this, &g] (int p, double v) { if (std::abs (host.getParam (g.merge, p) - v) > 1.0e-4) host.setParam (g.merge, p, v); };
         put (Routing::pPaths, Routing::pathsNorm (n));
+        // réparation des splits faits avant 1.18.103 : les trois voies à +8,0 dB exactement = 0 dB mal écrit
+        {
+            bool bug = true;
+            for (int l = 0; l < Routing::kMaxLanes && bug; ++l) bug = std::abs (mixGet (g.merge, l, Routing::mixLevel) - 8.0) < 0.05;
+            if (bug) for (int l = 0; l < Routing::kMaxLanes; ++l) mixPut (g.merge, l, Routing::mixLevel, 0.0);
+        }
         for (int l = 0; l < Routing::kMaxLanes; ++l)
             put (Routing::laneParam (l, Routing::mixPresent), l < n && ! g.lanes[(size_t) l].isEmpty() ? 1.0 : 0.0);
     }
@@ -488,8 +547,8 @@ bool OctopusEngine::split (int i, int moving)
         host.setParam (mi, Routing::pGroupOn, 1.0);
         for (int l = 0; l < Routing::kMaxLanes; ++l)
         {
-            host.setParam (mi, Routing::laneParam (l, Routing::mixLevel), Routing::toNorm (Routing::mixLevel, 0.0));
-            host.setParam (mi, Routing::laneParam (l, Routing::mixPan), 0.5);
+            mixPut (mi, l, Routing::mixLevel, 0.0);
+            mixPut (mi, l, Routing::mixPan, 0.0);
             host.setParam (mi, Routing::laneParam (l, Routing::mixPhase), 0.0);
             host.setParam (mi, Routing::laneParam (l, Routing::mixMute), 0.0);
         }
@@ -585,13 +644,30 @@ bool OctopusEngine::removePath (int g, int lane)
 double OctopusEngine::mixValue (int g, int lane, int what) const
 {
     if (! ready || ! juce::isPositiveAndBelow (g, (int) grp.size())) return 0.0;
-    return Routing::fromNorm (what, host.getParam (grp[(size_t) g].merge, Routing::laneParam (lane, what)));
+    return mixGet (grp[(size_t) g].merge, lane, what);
+}
+
+// v1.18.103 : niveau et pan du Merge en valeurs réelles (dB, -100..100) ; la valeur normalisée de REAPER ne tombait pas
+// juste sur les curseurs JS (0 dB demandé -> +8 dB dans le Merge, d'où le gain en trop en split)
+double OctopusEngine::mixGet (int fxIndex, int lane, int what) const
+{
+    const int p = Routing::laneParam (lane, what);
+    double v = 0.0;
+    if ((what == Routing::mixLevel || what == Routing::mixPan) && host.getParamReal (fxIndex, p, v)) return v;
+    return Routing::fromNorm (what, host.getParam (fxIndex, p));
+}
+
+void OctopusEngine::mixPut (int fxIndex, int lane, int what, double v)
+{
+    const int p = Routing::laneParam (lane, what);
+    if ((what == Routing::mixLevel || what == Routing::mixPan) && host.setParamReal (fxIndex, p, v)) return;
+    host.setParam (fxIndex, p, Routing::toNorm (what, v));
 }
 
 void OctopusEngine::setMix (int g, int lane, int what, double v)
 {
     if (! ready || ! juce::isPositiveAndBelow (g, (int) grp.size())) return;
-    host.setParam (grp[(size_t) g].merge, Routing::laneParam (lane, what), Routing::toNorm (what, v));
+    mixPut (grp[(size_t) g].merge, lane, what, v);
     ++gen;
 }
 
@@ -968,6 +1044,8 @@ bool OctopusEngine::save (int idx)
     p.entries.clear();
     for (auto& e : entries) p.entries.add (ChainChunk::forPreset (e));
     p.selfPos = selfPos;
+    p.states.clear();
+    for (int i = 0; i < p.entries.size(); ++i) p.states.add (readState (i < selfPos ? i : i + 1));   // v1.18.108
     p.onStates.clear();
     for (auto i : blk) p.onStates.add (fx.getReference (i).enabled ? "1" : "0");
     if (p.onStates.size() != p.entries.size()) p.onStates.clear();
@@ -981,11 +1059,14 @@ bool OctopusEngine::save (int idx)
     if (p.name.isEmpty()) p.name = "Preset " + label (idx);
     cur = idx;
     viewBank = idx / kSlots;
+    swSeen.clear();                     // v1.18.109 : états posés par le preset, pas par un clic dans une pédale
     sigLoaded = signature();
     say ("Saved " + label (idx) + "  " + p.name);
     changed();
     return true;
 }
+
+static bool onlySwitchDiffers (const juce::String& a, const juce::String& b);
 
 // Rappel d'un preset sans recréer ce qui n'a pas changé :
 //   - même suite d'effets (mêmes plugins, même ordre) : seuls les blocs dont les réglages diffèrent sont rechargés,
@@ -996,6 +1077,10 @@ bool OctopusEngine::load (int idx)
     idx = juce::jlimit (0, kPresets - 1, idx);
     const auto& p = presets[(size_t) idx];
     if (! ready) { say (status); return false; }
+    // v1.18.100 : pas de point d'annulation pour un rappel de preset. Pour l'annulation, REAPER photographiait l'état de
+    // tous les plugins (et de tout le projet quand des effets sont rechargés) : c'était la plus grosse part du temps.
+    struct UndoMute { ChainHost& h; UndoMute (ChainHost& x) : h (x) { h.muteUndo (true); } ~UndoMute() { h.muteUndo (false); } } undoMute (host);
+    struct Loading { bool& b; Loading (bool& x) : b (x) { b = true; } ~Loading() { b = false; } } loadingFlag (inLoad);   // v1.18.109
     if (! p.saved)
     {
         // preset vide : écran vide comme au démarrage (tous les effets retirés, sauf Octopus), prêt à être construit puis enregistré
@@ -1015,17 +1100,32 @@ bool OctopusEngine::load (int idx)
     }
 
     for (auto& e : p.entries) if (e.contains ("nh_split")) { installRouting(); host.ensureChannels (Routing::kChannels); break; }
-    juce::StringArray now; int nowSelf = 0; juce::String err;
-    if (! host.capture (now, nowSelf, err)) { say ("Load failed : " + err, 4000.0); return false; }
-
+    juce::String err;
+    const double loadStart = juce::Time::getMillisecondCounterHiRes();
     const int target = juce::jlimit (0, p.entries.size(), p.selfPos);
+    auto chainIdx = [target] (int i) { return i < target ? i : i + 1; };
+    juce::Array<int> reload;
+    juce::Array<EntryInsert> ins;
+    bool insertsReady = false;
+    // v1.18.101 : même chaîne que le preset en cours -> aucune lecture de la piste (elle demande leur état à tous les
+    // plugins, Ampire et ses captures compris) : on compare les deux presets enregistrés, on allume / coupe, et on ne
+    // recharge que les blocs dont les réglages enregistrés diffèrent
+    const bool fast = fastSwitch (idx, reload);
+    if (! fast)
+    {
+    juce::StringArray now; int nowSelf = 0;
+    // v1.18.108 : la piste a encore la chaîne du preset en cours -> pas de relecture (c'était souvent la moitié du temps)
+    refreshNow();
+    const bool trusted = cur != idx && trustCurrent();
+    if (trusted) { now = presets[(size_t) cur].entries; nowSelf = juce::jlimit (0, now.size(), presets[(size_t) cur].selfPos); }
+    else if (! host.capture (now, nowSelf, err)) { say ("Load failed : " + err, 4000.0); return false; }
+    auto onOf = [] (const Preset& q, int i) { return q.onStates.size() == q.entries.size() ? q.onStates[i] == "1" : ! ChainChunk::bypassed (q.entries[i]); };
+
     bool sameShape = now.size() == p.entries.size() && nowSelf == target;
     for (int i = 0; sameShape && i < now.size(); ++i)
         sameShape = ChainChunk::typeLine (now[i]) == ChainChunk::typeLine (p.entries[i]);
 
-    auto chainIdx = [target] (int i) { return i < target ? i : i + 1; };
     host.beginUndo();
-    juce::Array<int> reload;
     if (sameShape)
     {
         // blocs au bypass de la pédale : on règle d'abord leur interrupteur sur l'état du preset, puis on compare
@@ -1037,13 +1137,24 @@ bool OctopusEngine::load (int idx)
             const int ci = chainIdx (i);
             if (! usesPedalBypass (ci)) continue;
             const bool on = p.onStates.size() == p.entries.size() ? p.onStates[i] == "1" : ! ChainChunk::bypassed (p.entries[i]);
+            if (ChainChunk::settings (now[i]) == ChainChunk::settings (p.entries[i])) continue;   // déjà identique : rien à relire
             setOn (ci, on);
             anyPedal = true;
         }
         if (anyPedal) { int s2 = 0; juce::StringArray again; if (host.capture (again, s2, err) && again.size() == now.size()) now = again; }
         for (int i = 0; i < now.size(); ++i)
         {
-            if (ChainChunk::settings (now[i]) != ChainChunk::settings (p.entries[i])) { reload.add (i); continue; }
+            if (ChainChunk::settings (now[i]) != ChainChunk::settings (p.entries[i]))
+            {
+                // v1.18.107 : Split / Path / Merge : curseurs réglés directement (pas de rechargement de la piste)
+                const auto vp = ChainChunk::jsSliders (p.entries[i]);
+                bool done = roleAt (chainIdx (i)) != Routing::none && ChainChunk::sameJsExceptSliders (now[i], p.entries[i]);
+                for (int k = 0; done && k < vp.size(); ++k)
+                    if (vp[k] != "-") done = host.setParamReal (chainIdx (i), k, vp[k].getDoubleValue());
+                // v1.18.108 : même plugin, autres réglages : état du preset appliqué sans rechargement
+                if (! done && roleAt (chainIdx (i)) == Routing::none && applyState (chainIdx (i), p, i)) done = true;
+                if (! done) { reload.add (i); continue; }
+            }
             const bool on = ! ChainChunk::bypassed (p.entries[i]), off = ChainChunk::offline (p.entries[i]);
             if (ChainChunk::bypassed (now[i]) == on) host.setEnabled (chainIdx (i), on);
             if (ChainChunk::offline (now[i]) != off) host.setOffline (chainIdx (i), off);
@@ -1052,13 +1163,140 @@ bool OctopusEngine::load (int idx)
     }
     else
     {
-        for (int i = host.count(); --i >= 0;)
-            if (! host.info (i).isSelf) host.remove (i);
-        for (int i = 0; i < p.entries.size(); ++i) reload.add (i);
+        // v1.18.98 : chaîne d'une autre forme. Avant, tout était retiré puis rechargé (chaque plugin réinstancié :
+        // captures NAM, IR... c'était lent). Maintenant les effets déjà chargés dont les réglages sont identiques à ceux
+        // du preset sont gardés tels quels et seulement déplacés ; seuls les autres sont retirés / rechargés.
+        const int nowN = now.size(), presN = p.entries.size();
+        auto nowChain = [nowSelf] (int j) { return j < nowSelf ? j : j + 1; };
+        std::vector<int> keepOf ((size_t) presN, -1), keptBy ((size_t) nowN, -1);
+        auto pair = [&] (int i, int j) { keepOf[(size_t) i] = j; keptBy[(size_t) j] = i; };
+        for (int i = 0; i < presN; ++i)
+            for (int j = 0; j < nowN; ++j)
+                if (keptBy[(size_t) j] < 0 && ChainChunk::typeLine (now[j]) == ChainChunk::typeLine (p.entries[i])
+                    && ChainChunk::settings (now[j]) == ChainChunk::settings (p.entries[i])) { pair (i, j); break; }
+        // blocs au bypass de la pédale : l'interrupteur fait partie de l'état ; on le règle sur celui du preset, puis on compare
+        if (trusted)                                             // sans relire la piste : même réglage à l'interrupteur près
+        {
+            const auto& a = presets[(size_t) cur];
+            for (int i = 0; i < presN; ++i)
+                for (int j = 0; keepOf[(size_t) i] < 0 && ! hasState (p, i) && j < nowN; ++j)    // avec l'état connu : réglage exact plus bas
+                    if (keptBy[(size_t) j] < 0 && ChainChunk::typeLine (now[j]) == ChainChunk::typeLine (p.entries[i])
+                        && onOf (a, j) != onOf (p, i)
+                        && roleAt (nowChain (j)) == Routing::none && usesPedalBypass (nowChain (j))
+                        && onlySwitchDiffers (ChainChunk::settings (now[j]), ChainChunk::settings (p.entries[i]))) pair (i, j);
+        }
+        else
+        {
+            std::vector<std::pair<int, int>> cand;
+            for (int i = 0; i < presN; ++i)
+            {
+                if (keepOf[(size_t) i] >= 0) continue;
+                for (int j = 0; j < nowN; ++j)
+                {
+                    if (keptBy[(size_t) j] >= 0 || ChainChunk::typeLine (now[j]) != ChainChunk::typeLine (p.entries[i])) continue;
+                    bool taken = false; for (auto& c : cand) taken |= c.second == j;
+                    if (taken || ! usesPedalBypass (nowChain (j))) continue;
+                    const bool on = p.onStates.size() == presN ? p.onStates[i] == "1" : ! ChainChunk::bypassed (p.entries[i]);
+                    setOn (nowChain (j), on);
+                    cand.push_back ({ i, j });
+                    break;
+                }
+            }
+            if (! cand.empty())
+            {
+                int s2 = 0; juce::StringArray again;
+                if (host.capture (again, s2, err) && again.size() == nowN)
+                {
+                    now = again;
+                    for (auto& [i, j] : cand)
+                        if (ChainChunk::settings (now[j]) == ChainChunk::settings (p.entries[i])) pair (i, j);
+                }
+            }
+        }
+        // v1.18.108 : même plugin autrement réglé -> gardé et réglé (état du preset) ; Split / Path / Merge -> curseurs
+        std::vector<char> retune ((size_t) presN, 0);           // 1 = état du plugin, 2 = curseurs JS
+        for (int i = 0; i < presN; ++i)
+        {
+            if (keepOf[(size_t) i] >= 0) continue;
+            FxInfo look; look.original = look.name = ChainChunk::displayName (p.entries[i]);
+            const bool routing = Routing::roleOf (look) != Routing::none;
+            if (! routing && ! hasState (p, i)) continue;
+            for (int j = 0; j < nowN; ++j)
+            {
+                if (keptBy[(size_t) j] >= 0 || ChainChunk::typeLine (now[j]) != ChainChunk::typeLine (p.entries[i])) continue;
+                if (routing && ! ChainChunk::sameJsExceptSliders (now[j], p.entries[i])) continue;
+                pair (i, j); retune[(size_t) i] = routing ? 2 : 1;
+                break;
+            }
+        }
+        // retire ce qui ne sert plus (de la fin vers le début : les indices du début ne bougent pas)
+        std::vector<int> order;                                  // contenu de la chaîne : -1 = Octopus, sinon effet du preset
+        for (int c = nowN; c >= 0; --c)
+        {
+            if (c == nowSelf) continue;
+            const int j = c < nowSelf ? c : c - 1;
+            if (keptBy[(size_t) j] < 0) host.remove (nowChain (j));
+        }
+        for (int c = 0; c <= nowN; ++c)
+        {
+            if (c == nowSelf) { order.push_back (-1); continue; }
+            const int j = c < nowSelf ? c : c - 1;
+            if (keptBy[(size_t) j] >= 0) order.push_back (keptBy[(size_t) j]);
+        }
+        // ordre voulu (sans les effets à recharger) ; Octopus n'est jamais déplacé : ce sont les autres qui passent autour
+        std::vector<int> want;
+        for (int i = 0; i <= presN; ++i)
+        {
+            if (i == target) want.push_back (-1);
+            if (i < presN && keepOf[(size_t) i] >= 0) want.push_back (i);
+        }
+        auto posOf = [&order] (int v) { for (int k = 0; k < (int) order.size(); ++k) if (order[(size_t) k] == v) return k; return -1; };
+        for (int k = 0; k < (int) want.size() && k < (int) order.size(); ++k)
+        {
+            int guard = 0;
+            while (order[(size_t) k] != want[(size_t) k] && guard++ < 256)
+            {
+                if (want[(size_t) k] != -1)
+                {
+                    const int from = posOf (want[(size_t) k]);
+                    host.move (from, k);
+                    const int v = order[(size_t) from]; order.erase (order.begin() + from); order.insert (order.begin() + k, v);
+                }
+                else                                             // Octopus doit être ici : l'effet en trop passe juste après lui
+                {
+                    const int s = posOf (-1);
+                    host.move (k, s);
+                    const int v = order[(size_t) k]; order.erase (order.begin() + k); order.insert (order.begin() + s, v);
+                }
+            }
+        }
+        // effets gardés : réglages (v1.18.108), interrupteur et mode hors ligne du preset
+        refreshNow();                                            // indices de la chaîne après les déplacements
+        for (int k = (int) order.size(); --k >= 0;)              // de la fin : un effet retiré ne décale pas ceux à traiter
+        {
+            const int i = order[(size_t) k]; if (i < 0) continue;
+            const int j = keepOf[(size_t) i];
+            if (retune[(size_t) i] == 1 && ! applyState (k, p, i)) { host.remove (k); keepOf[(size_t) i] = -1; continue; }   // rechargé plus bas
+            if (retune[(size_t) i] == 2)
+            {
+                const auto vp = ChainChunk::jsSliders (p.entries[i]);
+                for (int s = 0; s < vp.size(); ++s)
+                    if (vp[s] != "-" && ! host.setParamReal (k, s, vp[s].getDoubleValue())) host.setParam (k, s, vp[s].getDoubleValue() >= 0.5 ? 1.0 : 0.0);
+            }
+            const bool on = ! ChainChunk::bypassed (p.entries[i]), off = ChainChunk::offline (p.entries[i]);
+            if (juce::isPositiveAndBelow (k, fx.size()) && roleAt (k) == Routing::none && usesPedalBypass (k)) setOn (k, onOf (p, i));
+            else if (trusted || retune[(size_t) i] != 0) { if (! juce::isPositiveAndBelow (k, fx.size()) || fx.getReference (k).enabled != on) host.setEnabled (k, on); }
+            else if (ChainChunk::bypassed (now[j]) == on) host.setEnabled (k, on);
+            if (trusted || retune[(size_t) i] != 0) { if (! juce::isPositiveAndBelow (k, fx.size()) || fx.getReference (k).offline != off) host.setOffline (k, off); }
+            else if (ChainChunk::offline (now[j]) != off) host.setOffline (k, off);
+        }
+        for (int i = 0; i < presN; ++i) if (keepOf[(size_t) i] < 0) reload.add (i);
+        for (auto i : reload) ins.add ({ p.entries[i], chainIdx (i) });
+        insertsReady = true;
     }
+    }   // ! fast
 
-    juce::Array<EntryInsert> ins;
-    for (auto i : reload) ins.add ({ p.entries[i], chainIdx (i) });
+    if (! insertsReady) for (auto i : reload) ins.add ({ p.entries[i], chainIdx (i) });
     const bool ok = host.insertEntries (ins, err);
     host.endUndo ("preset " + label (idx));
 
@@ -1074,15 +1312,93 @@ bool OctopusEngine::load (int idx)
             if (juce::isPositiveAndBelow (bb, blk.size())) stompGuids[f].add ((ab ? "ab:" : "") + fx.getReference (blk[bb]).guid);
         }
     }
+    finishOnStates (p);                 // v1.18.110 : état ON / OFF exact de chaque bloc, quel que soit le chemin suivi
     cur = idx;
     viewBank = idx / kSlots;
+    swSeen.clear();                     // v1.18.109 : états posés par le preset, pas par un clic dans une pédale
     sigLoaded = signature();
     sigPending = true;
+    // v1.18.108 : états des plugins pas encore connus pour ce preset -> lus dans 1,5 s (le prochain passage sera direct)
+    for (int i = 0; i < p.entries.size(); ++i)
+        if (! hasState (p, i) && ! ChainChunk::typeLine (p.entries[i]).startsWith ("<JS")) { fillIdx = idx; fillAt = juce::Time::getMillisecondCounterHiRes() + 1500.0; break; }
     if (p.semi >= 0 && semiApply) semiApply (p.semi);                    // transposition enregistrée avec ce preset
     if (! ok) say (label (idx) + " : " + err, 5000.0);
-    else say (label (idx) + "  " + displayName (idx) + (reload.size() < p.entries.size() ? "  (instant)" : ""));
+    else
+    {
+        // temps du changement sur la ligne d'état, et les blocs rechargés (ce sont eux qui prennent du temps)
+        juce::StringArray rl;
+        for (auto i : reload) rl.addIfNotAlreadyThere (FxCat::shortName (ChainChunk::displayName (p.entries[i])));
+        const int ms = (int) std::lround (juce::Time::getMillisecondCounterHiRes() - loadStart);
+        say (label (idx) + "  " + displayName (idx) + "   " + juce::String (ms) + " ms"
+             + (rl.isEmpty() ? juce::String() : "  (reloaded : " + rl.joinIntoString (", ") + ")"));
+    }
     changed();
     return ok;
+}
+
+// v1.18.101 : seuls deux réglages enregistrés diffèrent par l'interrupteur d'une pédale (quelques caractères base64,
+// même longueur) : c'est le même réglage, allumé ou coupé
+static bool onlySwitchDiffers (const juce::String& a, const juce::String& b)
+{
+    if (a.length() != b.length()) return false;
+    int diff = 0;
+    auto pa = a.getCharPointer(), pb = b.getCharPointer();
+    while (! pa.isEmpty()) { if (*pa != *pb && ++diff > 24) return false; ++pa; ++pb; }
+    return true;
+}
+
+bool OctopusEngine::fastSwitch (int idx, juce::Array<int>& reload)
+{
+    if (cur < 0 || cur == idx) return false;
+    const auto& a = presets[(size_t) cur];
+    const auto& p = presets[(size_t) idx];
+    const int n = p.entries.size();
+    if (! a.saved || ! p.saved || a.entries.size() != n || a.selfPos != p.selfPos) return false;
+    for (int i = 0; i < n; ++i)
+        if (ChainChunk::typeLine (a.entries[i]) != ChainChunk::typeLine (p.entries[i])) return false;
+    refreshNow();
+    const int target = juce::jlimit (0, n, p.selfPos);
+    auto ci = [target] (int i) { return i < target ? i : i + 1; };
+    if (fx.size() != n + 1 || ! fx.getReference (target).isSelf) return false;
+    for (int i = 0; i < n; ++i)                                  // la piste a toujours la chaîne du preset en cours
+        if (fx.getReference (ci (i)).original != ChainChunk::displayName (a.entries[i])) return false;
+    auto onOf = [] (const Preset& q, int i) { return q.onStates.size() == q.entries.size() ? q.onStates[i] == "1" : ! ChainChunk::bypassed (q.entries[i]); };
+    juce::Array<int> keep, sliders;
+    for (int i = 0; i < n; ++i)
+    {
+        const auto sa = ChainChunk::settings (a.entries[i]), sp = ChainChunk::settings (p.entries[i]);
+        if (sa == sp) keep.add (i);
+        else if (roleAt (ci (i)) == Routing::none && usesPedalBypass (ci (i)) && onOf (a, i) != onOf (p, i) && onlySwitchDiffers (sa, sp)) keep.add (i);
+        // v1.18.107 : Split / Path / Merge (JS d'Octopus) qui ne diffèrent que par leurs curseurs (mute, niveau, pan...) :
+        // on règle les curseurs au lieu de recharger l'effet. Recharger un seul effet fait relire toute la piste à REAPER
+        // (Ampire et ses captures compris) : c'était ~1 s pour passer d'une voie à l'autre.
+        else if (roleAt (ci (i)) != Routing::none && ChainChunk::sameJsExceptSliders (sa, sp)) { keep.add (i); sliders.add (i); }
+        // v1.18.108 : même plugin, autres réglages : il reçoit l'état du preset sans être rechargé
+        else if (roleAt (ci (i)) == Routing::none && hasState (p, i)) { if (applyState (ci (i), p, i)) keep.add (i); else reload.add (i); }
+        else reload.add (i);
+    }
+    reload.sort();
+    for (auto i : sliders)
+    {
+        const auto vp = ChainChunk::jsSliders (p.entries[i]);        // toutes les valeurs : la piste a pu être réglée depuis
+        for (int k = 0; k < vp.size(); ++k)
+            if (vp[k] != "-" && ! host.setParamReal (ci (i), k, vp[k].getDoubleValue()))
+                host.setParam (ci (i), k, vp[k].getDoubleValue() >= 0.5 ? 1.0 : 0.0);   // sans l'API réelle : interrupteurs seulement
+    }
+    for (auto i : keep)
+    {
+        const int c = ci (i);
+        const bool off = ChainChunk::offline (p.entries[i]);
+        if (roleAt (c) == Routing::none && usesPedalBypass (c)) setOn (c, onOf (p, i));      // interrupteur de la pédale (rapide)
+        else
+        {
+            const bool on = ! ChainChunk::bypassed (p.entries[i]);                              // bypass de REAPER
+            if (fx.getReference (c).enabled != on) host.setEnabled (c, on);
+        }
+        if (fx.getReference (c).offline != off) host.setOffline (c, off);
+    }
+    for (int k = reload.size(); --k >= 0;) host.remove (ci (reload[k]));
+    return true;
 }
 
 void OctopusEngine::rename (int idx, const juce::String& n)
@@ -1213,10 +1529,11 @@ juce::ValueTree OctopusEngine::presetToTree (const Preset& p, int idx)
         for (auto b : p.stomp[f]) s.add (juce::String (b));
         t.setProperty ("stomp" + juce::String (f), s.joinIntoString (","), nullptr);
     }
-    for (auto& e : p.entries)
+    for (int i = 0; i < p.entries.size(); ++i)
     {
         juce::ValueTree fxT ("FX");
-        fxT.setProperty ("chunk", e, nullptr);
+        fxT.setProperty ("chunk", p.entries[i], nullptr);
+        if (hasState (p, i)) fxT.setProperty ("state", p.states[i], nullptr);
         t.appendChild (fxT, nullptr);
     }
     return t;
@@ -1237,7 +1554,7 @@ OctopusEngine::Preset OctopusEngine::presetFromTree (const juce::ValueTree& t)
         for (auto& x : s) if (x.isNotEmpty()) p.stomp[f].add (x.getIntValue());
     }
     for (auto c : t)
-        if (c.hasType ("FX")) p.entries.add (c["chunk"].toString());
+        if (c.hasType ("FX")) { p.entries.add (c["chunk"].toString()); p.states.add (c["state"].toString()); }
     return p;
 }
 
@@ -1247,12 +1564,32 @@ int OctopusEngine::presetIndexFromTree (const juce::ValueTree& c, int version)
     return version >= 2 ? i : (i / 4) * kSlots + i % 4;      // ancien format : 4 presets par bank (1A-1D) -> mêmes lettres
 }
 
+void OctopusEngine::readFsColours (const juce::ValueTree& t)
+{
+    for (int f = 0; f < kFs; ++f)
+    {
+        const auto hex = t["fsColour" + juce::String (f)].toString();
+        if (hex.isNotEmpty()) fsCol[(size_t) f] = (juce::uint32) hex.getHexValue64();
+    }
+}
+
+void OctopusEngine::setFsColour (int fs, juce::uint32 c)
+{
+    fs = juce::jlimit (0, kFs - 1, fs);
+    fsCol[(size_t) fs] = c;
+    if (fs < kSlots)                                          // la couleur de la lettre vaut pour ce preset dans toutes les banks
+        for (int i = fs; i < kPresets; i += kSlots) presets[(size_t) i].colour = 0;
+    changed();
+}
+
 juce::ValueTree OctopusEngine::banksTree() const
 {
     juce::ValueTree t ("OCTOPUS_BANKS");
     t.setProperty ("version", 2, nullptr);                    // 2 : 6 presets par bank (A-F)
     for (int i = 0; i < kPresets; ++i)
         if (presets[(size_t) i].saved || presets[(size_t) i].colour != 0) t.appendChild (presetToTree (presets[(size_t) i], i), nullptr);
+    // v1.18.104 : couleurs A-F communes à tous les presets et toutes les banks (bibliothèque partagée, export)
+    for (int f = 0; f < kFs; ++f) t.setProperty ("fsColour" + juce::String (f), juce::String::toHexString ((int) fsCol[(size_t) f]), nullptr);
     return t;
 }
 
@@ -1267,10 +1604,27 @@ bool OctopusEngine::importBanks (const juce::ValueTree& t)
             const int i = presetIndexFromTree (c, ver);
             if (juce::isPositiveAndBelow (i, kPresets)) presets[(size_t) i] = presetFromTree (c);
         }
+    readFsColours (t);
     cur = -1; sigLoaded = {};
     say ("Banks imported");
     changed();
     return true;
+}
+
+// v1.18.102 : presets et banks communs à tous les Octopus (fichier de l'utilisateur) : le preset en cours est gardé
+void OctopusEngine::replacePresets (const juce::ValueTree& t)
+{
+    if (! t.hasType ("OCTOPUS_BANKS")) return;
+    for (auto& p : presets) p = Preset();
+    const int ver = (int) t.getProperty ("version", 1);
+    for (auto c : t)
+        if (c.hasType ("PRESET"))
+        {
+            const int i = presetIndexFromTree (c, ver);
+            if (juce::isPositiveAndBelow (i, kPresets)) presets[(size_t) i] = presetFromTree (c);
+        }
+    readFsColours (t);
+    changed();
 }
 
 juce::ValueTree OctopusEngine::toTree() const
@@ -1364,4 +1718,82 @@ void OctopusEngine::fromTree (const juce::ValueTree& root)
         fsCol[(size_t) f] = hex.isNotEmpty() ? (juce::uint32) hex.getHexValue64() : kDefaultFsColour;
     }
     ++gen;
+}
+
+
+// ------------------------------------------------------------------ v1.18.108 : changement de preset le plus rapide possible
+// Ce qui coûte dans un changement de preset : relire la piste (REAPER demande son état à chaque plugin, captures NAM
+// comprises) et charger des plugins. Donc :
+//   - la piste n'est pas relue quand elle a encore la chaîne du preset en cours (on compare les presets enregistrés) ;
+//   - un plugin déjà chargé est gardé tel quel si ses réglages sont les mêmes ;
+//   - un plugin du même type mais réglé autrement reçoit l'état du nouveau preset (vst_chunk), sans être rechargé ;
+//   - seuls les plugins absents de la chaîne actuelle sont chargés.
+// L'état de chaque plugin est gardé avec le preset (à l'enregistrement, ou lu juste après un rappel, une fois le calme revenu).
+bool OctopusEngine::trustCurrent() const
+{
+    if (cur < 0) return false;
+    const auto& a = presets[(size_t) cur];
+    const int n = a.entries.size();
+    if (! a.saved || fx.size() != n + 1) return false;
+    const int self = juce::jlimit (0, n, a.selfPos);
+    if (! fx.getReference (self).isSelf) return false;
+    for (int i = 0; i < n; ++i)
+        if (fx.getReference (i < self ? i : i + 1).original != ChainChunk::displayName (a.entries[i])) return false;
+    return true;
+}
+
+juce::String OctopusEngine::readState (int chainIndex)
+{
+    juce::String key, data;
+    if (! host.getFxState (chainIndex, key, data) || key == "params" || data.isEmpty()) return {};   // JS : pas d'état exact
+    return key + "\n" + data;
+}
+
+bool OctopusEngine::applyState (int chainIndex, const Preset& p, int i)
+{
+    if (! hasState (p, i)) return false;
+    const auto& s = p.states[i];
+    const int nl = s.indexOfChar ('\n');
+    return host.setFxState (chainIndex, s.substring (0, nl), s.substring (nl + 1));
+}
+
+void OctopusEngine::fillStates (int idx)
+{
+    if (idx != cur || ! juce::isPositiveAndBelow (idx, kPresets)) return;
+    refreshNow();
+    if (! trustCurrent() || modified()) return;                   // réglé à la main depuis : on ne garde rien
+    auto& p = presets[(size_t) idx];
+    while (p.states.size() < p.entries.size()) p.states.add ({});
+    bool any = false;
+    const int self = juce::jlimit (0, p.entries.size(), p.selfPos);
+    for (int i = 0; i < p.entries.size(); ++i)
+    {
+        if (hasState (p, i) || Routing::roleOf (fx.getReference (i < self ? i : i + 1)) != Routing::none) continue;
+        const auto st = readState (i < self ? i : i + 1);
+        if (st.isNotEmpty()) { p.states.set (i, st); any = true; }
+    }
+    if (any) changed();                                            // gardé dans la bibliothèque des presets
+}
+
+
+// v1.18.110 : dernière passe d'un rappel de preset : chaque bloc reçoit son état ON / OFF du preset, interrupteur de la
+// pédale ET case REAPER (setOn règle les deux). Rapide (des valeurs de paramètres, aucun rechargement) et sûr : quel que
+// soit le chemin suivi (effets gardés, réglés, rechargés), ce qu'on entend correspond au preset.
+void OctopusEngine::finishOnStates (const Preset& p)
+{
+    refreshNow();
+    const int n = p.entries.size();
+    if (fx.size() != n + 1) return;
+    const int self = juce::jlimit (0, n, p.selfPos);
+    if (! fx.getReference (self).isSelf) return;
+    for (int i = 0; i < n; ++i)
+    {
+        const int c = i < self ? i : i + 1;
+        if (roleAt (c) != Routing::none) continue;
+        const bool on = p.onStates.size() == n ? p.onStates[i] == "1" : ! ChainChunk::bypassed (p.entries[i]);
+        bool inv = false;
+        if (pedalBypassParam (c, inv) >= 0) setOn (c, on);
+        else if (host.info (c).enabled != on) host.setEnabled (c, on);
+    }
+    refreshNow();
 }

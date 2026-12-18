@@ -1,0 +1,30 @@
+OCTOPUS v1.18.104 - compilation en local (NINE HANDS | DSP)
+==========================================================
+
+Ce dossier contient tout le nécessaire : le code d'Octopus et JUCE 8.0.15
+(dossier JUCE), donc aucune connexion internet n'est requise pour compiler.
+
+WINDOWS
+-------
+1. Installer une fois Visual Studio 2022 Community (gratuit) :
+   https://visualstudio.microsoft.com/fr/vs/community/
+   Dans l'installateur, cocher la charge de travail
+   « Développement Desktop en C++ » (elle contient CMake).
+2. Dézipper ce dossier dans un chemin court, sans accents si possible
+   (ex. C:\Dev\Octopus-1.18.104).
+3. Fermer REAPER.
+4. Clic droit sur compiler_windows.bat > « Exécuter en tant qu'administrateur ».
+   La première compilation prend 5 à 15 minutes, les suivantes beaucoup moins.
+5. Le plugin est copié dans C:\Program Files\Common Files\VST3\Octopus.vst3.
+   Il reste aussi dans build\Octopus_artefacts\Release\VST3\.
+
+MACOS
+-----
+1. Terminal : xcode-select --install   puis   brew install cmake
+2. Terminal : cd vers ce dossier, puis   ./compiler_macos.sh
+3. Le plugin est copié dans ~/Library/Audio/Plug-Ins/VST3.
+
+APRÈS UNE MODIFICATION DU CODE
+------------------------------
+Relancer simplement le script : seuls les fichiers modifiés sont recompilés.
+Pour repartir de zéro, supprimer le dossier build.
