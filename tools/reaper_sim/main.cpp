@@ -44,7 +44,7 @@ static juce::StringArray gInstalled { "VST3: CHROMA (NINE HANDS | DSP)", "VST3: 
 
 static String newGuid() { return "{" + juce::Uuid().toString().toUpperCase() + "}"; }
 static FakeFx makeFx (const String& n) { FakeFx f; f.name = n; f.guid = newGuid(); f.state = "state-of-" + n.replace ("|", "/"); f.serial = gSerial++; f.juceXml = n.contains ("Pipeline") || n.contains ("Doorn"); return f; }
-static int gChunkReads = 0;               // v1.18.114 : lectures de toute la piste (lentes dans REAPER)   // "|" sert de separateur dans le chunk simule
+static int gChunkReads = 0, gStateReads = 0;               // v1.18.114 : lectures de toute la piste (lentes dans REAPER)   // "|" sert de separateur dans le chunk simule
 static FakeTrack* T (void* t) { return static_cast<FakeTrack*> (t); }
 // v1.18.114 : comme REAPER, un JS est nommé par sa description (« JS: Nine Hands Split »), pas par son fichier
 static String shownName (const String& n)
@@ -305,6 +305,7 @@ namespace api
         auto* f = fxAt (t, fx); if (! f) return false;
         if (String (p) == "vst_chunk")
         {
+            ++gStateReads;
             const auto c = chunkOf (*f);
             if ((int) c.getNumBytesAsUTF8() + 1 > sz) return false;     // comme REAPER : tampon trop petit -> faux
             copyOut (c, b, sz); return true;
@@ -825,8 +826,9 @@ int main()
         eng.load (41); const auto want41 = look();
         eng.load (40);
         std::vector<int> serials; for (auto& f : tr.fx) serials.push_back (f.serial);
-        gStateSets = 0; gChunkReads = 0;
+        gStateSets = 0; gChunkReads = 0; gStateReads = 0;
         eng.load (41);
+        const int stateReads41 = gStateReads;
         const bool fast41 = gStateSets == 0 && look() == want41;
         const int reads41 = gChunkReads; const auto msg41 = eng.message();
         gStateSets = 0; gChunkReads = 0;
@@ -835,6 +837,17 @@ int main()
         check (fast41 && gStateSets == 0 && look() == want40 && sameInst && ! msg41.contains ("state") && ! eng.message().contains ("state"),
                "1A <-> 1B (voies, une pédale en plus) : potards tournés, aucun état rechargé, mêmes exemplaires (" + msg41 + ")");
         check (reads41 == 0 && gChunkReads <= 1, "chaîne à voies : la piste n'est plus relue en entier (" + String (reads41) + " / " + String (gChunkReads) + ")");
+        check (stateReads41 == 0, "1.18.115 : capture déjà connue, aucun état de plugin relu avant de tourner les potards (" + String (stateReads41) + ")");
+        check (msg41.contains ("knobs") || msg41.contains (" ms"), "ligne d'état avec le détail du temps : " + msg41);
+        // fenêtre du plugin ouverte : son état n'est plus considéré comme connu (on a pu y changer de capture)
+        for (auto& f : tr.fx) if (f.name.contains ("Pipeline")) f.open = true;
+        eng.refreshNow();
+        for (auto& f : tr.fx) f.open = false;
+        eng.refreshNow();
+        gStateReads = 0; eng.load (41);
+        const int readsAfterOpen = gStateReads;
+        eng.load (40);
+        check (readsAfterOpen >= 2 && look() == want40, "après ouverture de leur fenêtre : états relus avant de tourner les potards (" + String (readsAfterOpen) + ")");
         gStateSets = 0;
         eng.load (42);
         eng.load (41);

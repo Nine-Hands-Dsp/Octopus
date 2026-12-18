@@ -2919,6 +2919,7 @@ private:
         auto& h = eng.chainHost();
         h.beginUndo();
         const bool ok = h.loadPreset (i, plist.byName ? -1 : k, plist.names[k]);
+        eng.forgetState (i);                                     // v1.18.115 : réglages du plugin changés hors des presets d'Octopus
         h.endUndo ("preset " + plist.names[k]);
         if (ok) { userCur = -1; plist.current = plist.byName ? k : h.presets (i, false).current; eng.say (FxCat::shortName (eng.chain().getReference (i).name) + " : " + plist.names[k]); }
         else eng.say ("REAPER could not load " + plist.names[k]);
@@ -2942,6 +2943,7 @@ private:
         const auto& p = upresets[(size_t) u];
         h.beginUndo();
         const bool ok = h.setFxState (i, p.key, p.data);
+        eng.forgetState (i);
         h.endUndo ("preset " + p.name);
         if (ok) { userCur = u; plist.current = -1; eng.say (FxCat::shortName (eng.chain().getReference (i).name) + " : " + p.name); }
         else eng.say ("Could not load " + p.name);
@@ -3056,6 +3058,7 @@ private:
         auto& h = eng.chainHost();
         h.beginUndo();
         h.stepPreset (i, dir);
+        eng.forgetState (i);
         h.endUndo ("preset");
         plist.current = h.presets (i, false).current;
         userCur = -1;
