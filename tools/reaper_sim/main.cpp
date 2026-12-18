@@ -852,6 +852,35 @@ int main()
         eng.load (42);
         eng.load (41);
         check (gStateSets >= 2 && look() == want41, "autre capture : état complet appliqué (" + String (gStateSets) + "), retour exact : " + eng.message());
+        // v1.18.116 : 1D = 1B avec les captures échangées entre les voies : chaque exemplaire qui a déjà la bonne capture
+        // est déplacé d'une voie à l'autre, seuls ses potards changent (aucun réglage complet)
+        eng.load (41);
+        {
+            auto pp = pipes();
+            for (auto k : pp) tr.fx[(size_t) k].open = true;
+            eng.refreshNow();
+            for (auto k : pp) tr.fx[(size_t) k].open = false;
+            tr.fx[(size_t) pp[0]].state = "capB"; tr.fx[(size_t) pp[0]].params = { 0.31, 0.5, 0.5 };
+            tr.fx[(size_t) pp[1]].state = "capA"; tr.fx[(size_t) pp[1]].params = { 0.77, 0.5, 0.5 };
+            eng.refreshNow(); eng.save (43);
+        }
+        const auto want43 = look();
+        eng.load (40); eng.load (43); eng.load (40);
+        gStateSets = 0;
+        eng.load (43);
+        const bool swap43 = gStateSets == 0 && look() == want43;
+        const auto msg43 = eng.message();
+        eng.load (40);
+        check (swap43 && gStateSets == 0 && look() == want40, "captures échangées entre les voies : exemplaires déplacés, potards seulement (" + msg43 + ")");
+
+        // même chaîne (1B / 1D), captures échangées : chemin général, exemplaires déplacés
+        eng.load (41); eng.load (43); eng.load (41);
+        gStateSets = 0;
+        eng.load (43);
+        const bool same43 = gStateSets == 0 && look() == want43;
+        eng.load (41);
+        check (same43 && gStateSets == 0 && look() == want41, "même chaîne, captures échangées entre les voies : potards seulement (" + String (gStateSets) + ")");
+
         // bibliothèque relue (redémarrage) : potards et états gardés avec les presets
         const auto bt = eng.banksTree();
         bool hasParams = false; for (auto pr : bt) for (auto f : pr) hasParams |= f.hasProperty ("params");
