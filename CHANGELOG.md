@@ -1,5 +1,13 @@
 # Octopus — changelog
 
+## 1.18.114 (18 déc. 2026)
+- Presets avec voies parallèles (Split / Path / Merge) : Octopus ne reconnaissait jamais ses propres blocs de routage sur la piste (REAPER les nomme par leur description, « JS: Nine Hands Split », le preset par leur fichier). Conséquences corrigées : la piste était relue en entière à chaque changement de preset, le passage rapide entre presets de même chaîne ne s'appliquait pas, et les réglages des plugins n'étaient jamais mémorisés (bibliothèque des presets plus mise à jour).
+- Photo des réglages : chaque preset mémorise la position des potards de chaque plugin. Même plugin, même capture NAM / IR / mode, potards différents : Octopus tourne les potards (comme un contrôleur MIDI) au lieu de recharger le plugin. Ampire, Anode et les autres ne sont plus rechargés entre deux presets qui ne diffèrent que par leurs réglages. Si la capture ou l'IR change, le plugin reçoit son réglage complet comme avant.
+- Réglages enregistrés avec une ancienne version d'un plugin : relus automatiquement au premier passage sur chaque preset (une fois par session), pour rester comparables à l'état réel du plugin.
+- Ligne d'état : en plus des plugins rechargés, les plugins qui ont reçu un réglage complet (« state : … »).
+- Fondu de sortie (1.18.113) : plus utilisé quand seuls des potards tournent.
+- Tests du simulateur REAPER : JS nommés comme dans REAPER, 1A ↔ 1B avec voies et une pédale en plus sans aucun rechargement ni relecture de piste, autre capture réglée par l'état complet, ancienne bibliothèque mise à jour au premier passage.
+
 ## 1.18.113 (18 déc. 2026)
 - Changement de preset sans bruit de transition : quand un changement touche aux plugins (plugin rechargé, réglé ou déplacé), Octopus baisse le son à sa sortie le temps du changement (fondu de 4 ms, silence, puis retour en 30 ms). Un simple ON / OFF de blocs (mode STOMP, presets qui ne diffèrent que par les blocs allumés) n'est jamais coupé.
 - Réserve de plugins désormais au choix, désactivée par défaut (clic droit > Preset switching > Keep removed plug-ins loaded) : avec elle, des plugins changeaient de piste pendant la lecture, ce qui pouvait ralentir le changement et faire un son étrange.
