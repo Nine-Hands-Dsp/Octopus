@@ -808,9 +808,12 @@ int main()
         String js; for (auto& f : eng.chain()) if (f.original.startsWith ("JS")) js << f.original << ";";
         check (js.contains ("JS: Nine Hands Split") && rnames (tr) == "[OCTO] Doorn < ReaEQ Pipeline |B Pipeline > Holyverb",
                "chaîne à voies, JS nommés comme dans REAPER (" + js + ") : " + rnames (tr));
+        // états de la taille de ceux d'Ampire (capture NAM intégrée, ~240 Ko par bloc)
+        const String capA = "capA" + String::repeatedString ("Zq9+", 45000), capB = "capB" + String::repeatedString ("Wk3/", 45000),
+                     capZ = "capZ" + String::repeatedString ("Pm7x", 45000);
         auto pipes = [&] { juce::Array<int> r; for (int k = 0; k < (int) tr.fx.size(); ++k) if (tr.fx[(size_t) k].name.contains ("Pipeline")) r.add (k); return r; };
-        tr.fx[(size_t) pipes()[0]].state = "capA"; tr.fx[(size_t) pipes()[0]].params = { 0.66, 0.5, 0.5 };
-        tr.fx[(size_t) pipes()[1]].state = "capB"; tr.fx[(size_t) pipes()[1]].params = { 0.4, 0.5, 0.5 };
+        tr.fx[(size_t) pipes()[0]].state = capA; tr.fx[(size_t) pipes()[0]].params = { 0.66, 0.5, 0.5 };
+        tr.fx[(size_t) pipes()[1]].state = capB; tr.fx[(size_t) pipes()[1]].params = { 0.4, 0.5, 0.5 };
         eng.refreshNow(); eng.save (40);                               // « 1A »
         // « 1B » : sans ReaEQ, autres potards (Bass 6.6 -> 5.0...) sur les deux Pipeline et sur Doorn, mêmes captures
         for (size_t k = 0; k < tr.fx.size(); ++k) if (tr.fx[k].name.contains ("ReaEQ")) { tr.fx.erase (tr.fx.begin() + (long) k); break; }
@@ -819,7 +822,7 @@ int main()
         tr.fx[1].params = { 0.5, 0.8, 0.5 };
         eng.refreshNow(); eng.save (41);
         // « 1C » : même chaîne que 1B, autre capture sur la voie A (état complet obligatoire)
-        tr.fx[(size_t) pipes()[0]].state = "capZ";
+        tr.fx[(size_t) pipes()[0]].state = capZ;
         eng.refreshNow(); eng.save (42);
         auto look = [&] { String s = rnames (tr); for (auto& f : tr.fx) if (! f.token && ! f.name.startsWith ("JS")) s << "|" << f.state << ":" << String (f.params[0], 2) << "," << String (f.params[1], 2) << "," << String (f.params[2], 2); return s; };
         eng.load (40); const auto want40 = look();
@@ -836,6 +839,18 @@ int main()
         bool sameInst = true; for (auto& f : tr.fx) { bool found = false; for (auto s : serials) found |= s == f.serial; sameInst &= found || f.name.contains ("ReaEQ"); }
         check (fast41 && gStateSets == 0 && look() == want40 && sameInst && ! msg41.contains ("state") && ! eng.message().contains ("state"),
                "1A <-> 1B (voies, une pédale en plus) : potards tournés, aucun état rechargé, mêmes exemplaires (" + msg41 + ")");
+        {
+            double worst = 0.0;
+            const int keepReads = gChunkReads;
+            for (int k = 0; k < 6; ++k)
+            {
+                const double t0 = juce::Time::getMillisecondCounterHiRes();
+                eng.load (k % 2 == 0 ? 41 : 40);
+                worst = std::max (worst, juce::Time::getMillisecondCounterHiRes() - t0);
+            }
+            gChunkReads = keepReads;
+            check (worst < 25.0, "1A <-> 1B avec des blocs de 240 Ko : " + String (worst, 1) + " ms au pire (" + eng.message() + ")");
+        }
         check (reads41 == 0 && gChunkReads <= 1, "chaîne à voies : la piste n'est plus relue en entier (" + String (reads41) + " / " + String (gChunkReads) + ")");
         check (stateReads41 == 0, "1.18.115 : capture déjà connue, aucun état de plugin relu avant de tourner les potards (" + String (stateReads41) + ")");
         check (msg41.contains ("knobs") || msg41.contains (" ms"), "ligne d'état avec le détail du temps : " + msg41);
@@ -860,8 +875,8 @@ int main()
             for (auto k : pp) tr.fx[(size_t) k].open = true;
             eng.refreshNow();
             for (auto k : pp) tr.fx[(size_t) k].open = false;
-            tr.fx[(size_t) pp[0]].state = "capB"; tr.fx[(size_t) pp[0]].params = { 0.31, 0.5, 0.5 };
-            tr.fx[(size_t) pp[1]].state = "capA"; tr.fx[(size_t) pp[1]].params = { 0.77, 0.5, 0.5 };
+            tr.fx[(size_t) pp[0]].state = capB; tr.fx[(size_t) pp[0]].params = { 0.31, 0.5, 0.5 };
+            tr.fx[(size_t) pp[1]].state = capA; tr.fx[(size_t) pp[1]].params = { 0.77, 0.5, 0.5 };
             eng.refreshNow(); eng.save (43);
         }
         const auto want43 = look();

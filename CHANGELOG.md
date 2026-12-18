@@ -1,5 +1,11 @@
 # Octopus — changelog
 
+## 1.18.117 (19 déc. 2026)
+- Changement de preset : le temps restant passé dans Octopus (« octo » sur la ligne d'état, ~95 ms sur une chaîne avec deux Ampire) venait des textes géants des gros plugins. Le cache de la 1.18.116 mesurait la longueur de ces textes (~240 Ko parcourus) à chaque consultation, et la vérification de capture calculait une empreinte de tout l'état d'Ampire (~180 Ko) à chaque comparaison. Les deux sont maintenant retrouvés directement, sans relire le texte. Simulateur, blocs de 240 Ko : 1A ↔ 1B en ~3 ms (10,8 ms avant).
+- Fichiers des effets JS de routage (Split / Path / Merge) vérifiés une fois par session, plus relus sur le disque à chaque changement de preset.
+- Ligne d'état : le temps, les plugins rechargés (« reloaded ») et ceux qui reçoivent un réglage complet (« state ») viennent en premier, le détail entre crochets ensuite (la ligne était coupée avant les noms).
+- Test du simulateur REAPER : changement 1A ↔ 1B avec des blocs de la taille d'Ampire, en moins de 25 ms.
+
 ## 1.18.116 (19 déc. 2026)
 - Changement de preset : le type, les réglages et l'état ON / OFF de chaque bloc enregistré sont calculés une seule fois puis gardés. Avant, Octopus redécoupait à chaque comparaison le texte des gros plugins (Ampire : ~240 Ko), environ 70 ms rien que pour apparier les blocs de 1A et 1B, plusieurs fois par changement.
 - Même plugin en plusieurs exemplaires (ex. un Ampire par voie) : Octopus prend d'abord l'exemplaire qui a déjà la bonne capture / IR et le déplace (d'une voie à l'autre si besoin), puis tourne seulement ses potards. Avant, chaque voie gardait son exemplaire et recevait l'autre capture (réglage complet, fondu de sortie). Vaut aussi pour deux presets de chaîne identique.

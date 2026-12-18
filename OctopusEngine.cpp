@@ -1123,7 +1123,8 @@ bool OctopusEngine::load (int idx)
         return true;
     }
 
-    for (auto& e : p.entries) if (e.contains ("nh_split")) { installRouting(); host.ensureChannels (Routing::kChannels); break; }
+    // v1.18.117 : fichiers des JS de routage vérifiés une fois par session (avant : relus sur le disque à chaque preset)
+    for (auto& e : p.entries) if (typeOf (e).contains ("nh_split")) { if (! routingChecked) routingChecked = installRouting(); host.ensureChannels (Routing::kChannels); break; }
     if (reserveOn) syncParked();                        // v1.18.112 : réserve de plugins (piste cachée)
     juce::String err;
     loadRetuned.clear();
@@ -1397,10 +1398,10 @@ bool OctopusEngine::load (int idx)
         double sum = 0.0;
         for (int k = 0; k < pfCount; ++k) { if (k != pfRefresh && k != pfFade) sum += prof[k]; if (prof[k] >= 2.0) dt.add (juce::String (pfName[k]) + " " + juce::String ((int) std::lround (prof[k]))); }
         if (ms - sum - prof[pfRefresh] >= 2.0) dt.add ("octo " + juce::String ((int) std::lround (ms - sum - prof[pfRefresh])));
-        say (label (idx) + "  " + displayName (idx) + "   " + juce::String (ms) + " ms"
-             + (dt.isEmpty() ? juce::String() : "  [" + dt.joinIntoString (" · ") + "]")
-             + (rl.isEmpty() ? juce::String() : "  (reloaded : " + rl.joinIntoString (", ") + ")")
-             + (rt.isEmpty() ? juce::String() : "  (state : " + rt.joinIntoString (", ") + ")"), 8000.0);
+        say (label (idx) + "  " + juce::String (ms) + " ms"                    // v1.18.117 : l'essentiel d'abord (la ligne est coupée)
+             + (rl.isEmpty() ? juce::String() : "  reloaded : " + rl.joinIntoString (", "))
+             + (rt.isEmpty() ? juce::String() : "  state : " + rt.joinIntoString (", "))
+             + (dt.isEmpty() ? juce::String() : "  [" + dt.joinIntoString (" · ") + "]"), 8000.0);
     }
     changed();
     return ok;
@@ -2119,16 +2120,20 @@ bool OctopusEngine::retune (int chainIndex, const Preset& p, int i)
 
 juce::String OctopusEngine::coreOf (const juce::String& state, int& numParams)
 {
-    const auto h = state.hashCode64() ^ (juce::int64) state.length();
-    auto it = coreCache.find (h);
-    if (it != coreCache.end()) { numParams = it->second.getTrailingIntValue(); return it->second.upToLastOccurrenceOf ("\x01", false, false); }
-    const auto c = stateCore (state, numParams);
-    if (coreCache.size() > 256) coreCache.clear();
-    coreCache[h] = c + "\x01" + juce::String (numParams);
-    return c;
+    // v1.18.117 : retrouvé par l'adresse du texte (gardé dans le cache : elle ne peut désigner qu'un seul contenu),
+    // plus d'empreinte de 180 Ko calculée à chaque comparaison
+    const void* k = state.getCharPointer().getAddress();
+    auto it = coreCache.find (k);
+    if (it != coreCache.end()) { numParams = it->second.params; return it->second.core; }
+    if (coreCache.size() > 512) coreCache.clear();
+    auto& e = coreCache[k];
+    e.keep = state;
+    e.core = stateCore (state, numParams);
+    e.params = numParams;
+    return e.core;
 }
 
-bool OctopusEngine::needsFill (int idx) const
+bool OctopusEngine::needsFill (int idx)
 {
     const auto& p = presets[(size_t) juce::jlimit (0, kPresets - 1, idx)];
     if (! p.saved) return false;
@@ -2140,7 +2145,7 @@ bool OctopusEngine::needsFill (int idx) const
         if (! juce::isPositiveAndBelow (i, p.params.size()) || p.params[i].isEmpty())
         {
             int m = 0;
-            if (stateCore (p.states[i], m).isNotEmpty()) return true;   // potards mémorisables, pas encore lus
+            if (coreOf (p.states[i], m).isNotEmpty()) return true;   // potards mémorisables, pas encore lus
         }
     }
     return false;
@@ -2151,9 +2156,9 @@ OctopusEngine::Memo OctopusEngine::memoOf (const juce::String& entry)
 {
     const void* k = entry.getCharPointer().getAddress();
     auto it = memo.find (k);
-    if (it != memo.end() && it->second.keep.length() == entry.length()) return it->second;
+    if (it != memo.end()) return it->second;          // v1.18.117 : adresse seule (length() parcourt tout le texte)
     if (memoBytes > (32u << 20) || memo.size() > 4096) { memo.clear(); memoBytes = 0; }
-    memoBytes += (size_t) entry.length();
+    memoBytes += entry.getNumBytesAsUTF8();
     auto& m = memo[k];
     m = { entry, ChainChunk::typeLine (entry), ChainChunk::settings (entry), ChainChunk::bypassed (entry), ChainChunk::offline (entry) };
     return m;
