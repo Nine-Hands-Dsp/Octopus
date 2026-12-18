@@ -46,6 +46,16 @@ OctopusProcessor::OctopusProcessor (bool demoChain)
     tuner.prepare (sampleRate);
     engine = std::make_unique<OctopusEngine> (*host);
     engine->reserveOn = OctoSettings::pluginReserve();        // v1.18.112
+    // v1.18.113 : son coupé (fondu de 4 ms) le temps d'un changement de preset qui touche aux plugins, puis rétabli
+    // (20 ms de silence pour laisser les plugins se poser, fondu de 30 ms)
+    engine->onQuiet = [this] (bool on)
+    {
+        quietWant.store (on);
+        if (! on) return;
+        const double t0 = juce::Time::getMillisecondCounterHiRes();
+        if (t0 - lastBlockMs.load() > 100.0) return;              // pas d'audio en cours : rien à attendre
+        while (quietGain.load() > 0.01f && juce::Time::getMillisecondCounterHiRes() - t0 < 25.0) juce::Thread::sleep (1);
+    };
     // v1.18.112 : la bibliothèque (presets de tous les Octopus) n'est réécrite que quand les presets changent, plus à
     // chaque footswitch : sa conversion en texte (plusieurs Mo avec l'état des plugins) bloquait l'interface un instant
     engine->onStateChanged = [this] { storeEngineState(); if (engine->presetsRevision() != libRev) { libRev = engine->presetsRevision(); banksDirty = true; } };
@@ -418,6 +428,28 @@ void OctopusProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     // accordeur intégré en mode MUTE : silence en sortie (la guitare reste lue par l'accordeur juste au-dessus)
     if (innerOn.load (std::memory_order_relaxed) && innerMute.load (std::memory_order_relaxed)) buffer.clear();
+
+    // v1.18.113 : changement de preset en cours (plugins rechargés / réglés) : fondu en sortie, silence, puis retour
+    lastBlockMs.store (juce::Time::getMillisecondCounterHiRes(), std::memory_order_relaxed);
+    {
+        const bool want = quietWant.load (std::memory_order_relaxed);
+        float g = quietGainSm;
+        if (want || g < 1.0f || quietHold > 0)
+        {
+            const float down = 1.0f / (0.004f * (float) sampleRate), up = 1.0f / (0.030f * (float) sampleRate);
+            if (want) quietHold = (int) (0.020 * sampleRate);
+            const int n = buffer.getNumSamples(), nch = buffer.getNumChannels();
+            for (int i = 0; i < n; ++i)
+            {
+                if (want) g = juce::jmax (0.0f, g - down);
+                else if (quietHold > 0) --quietHold;
+                else g = juce::jmin (1.0f, g + up);
+                for (int c = 0; c < nch; ++c) buffer.getWritePointer (c)[i] *= g;
+            }
+            quietGainSm = g;
+            quietGain.store (g, std::memory_order_relaxed);
+        }
+    }
 
     // heure d'arrivée de chaque message (les doubles appuis se mesurent à l'arrivée, pas quand le timer les lit)
     const double blockMs = midi.isEmpty() ? 0.0 : juce::Time::getMillisecondCounterHiRes();

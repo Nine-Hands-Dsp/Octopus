@@ -128,6 +128,9 @@ public:
     bool tunerOn() const { return chromaIndex() >= 0 || (isInternalTunerOn && isInternalTunerOn()); }
     std::function<bool()> isInternalTunerOn;
     std::function<void (int cc)> onSendCc;               // le processeur envoie CC (127 puis 0) aux effets suivants
+    // v1.18.113 : changement de preset qui touche aux plugins (rechargés, réglés, déplacés) : le processeur baisse le son
+    // en sortie d'Octopus le temps du changement (fondu court) pour masquer les bruits de transition
+    std::function<void (bool)> onQuiet;
     std::function<void()> onInternalTuner;  // le processeur allume / éteint son accordeur intégré
     static constexpr double kComboMs = 250.0;                    // 0,25 s : laisse le temps aux deux pieds (ou au pédalier MIDI)
     juce::String fsTitle (int fs) const;    // "1A" / "DRIVE"
@@ -184,7 +187,7 @@ public:
     // v1.18.112 : réserve de plugins (plugins retirés par un changement de preset gardés chargés, coupés, sur une piste
     // cachée, pour revenir sans rechargement)
     static constexpr int kReserveMax = 12;
-    bool reserveOn = true;
+    bool reserveOn = false;                             // v1.18.113 : au choix (clic droit > Preset switching)
     void setReserve (bool on) { reserveOn = on; if (! on) emptyReserve(); }
     void emptyReserve();
     int reserveCount() const { return (int) parked.size(); }
@@ -272,6 +275,9 @@ private:
     std::map<juce::String, SwSeen> swSeen;
     int banksRev = 0;
     bool inLoad = false;
+    bool quietOn = false;
+    void quiet() { if (! quietOn) { quietOn = true; if (onQuiet) onQuiet (true); } }
+    void endQuiet() { if (quietOn) { quietOn = false; if (onQuiet) onQuiet (false); } }
     void finishOnStates (const Preset& p);
     std::map<juce::String, int> bypassPrefs;              // par plugin (nom d'origine)
     void setOn (int chainIndex, bool on);
