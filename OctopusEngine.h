@@ -172,6 +172,7 @@ public:
     static juce::String label (int idx);    // 0 -> "1A"
     juce::String displayName (int idx) const;
     bool load (int idx);
+    void forgetState (int chainIndex) { if (juce::isPositiveAndBelow (chainIndex, fx.size())) knownCore.erase (fx.getReference (chainIndex).guid); }   // v1.18.115
     bool save (int idx);
     void rename (int idx, const juce::String& name);
     void clear (int idx);
@@ -280,7 +281,7 @@ private:
     int banksRev = 0;
     bool inLoad = false;
     bool quietOn = false;
-    void quiet() { if (! quietOn) { quietOn = true; if (onQuiet) onQuiet (true); } }
+    void quiet() { if (! quietOn) { quietOn = true; Prof pf (prof[pfFade]); if (onQuiet) onQuiet (true); } }
     void endQuiet() { if (quietOn) { quietOn = false; if (onQuiet) onQuiet (false); } }
     void finishOnStates (const Preset& p);
     std::map<juce::String, int> bypassPrefs;              // par plugin (nom d'origine)
@@ -300,6 +301,15 @@ private:
     std::set<int> refreshed;                                               // v1.18.114 : presets dont l'état a été relu cette session
     juce::StringArray loadRetuned;                                         // plugins réglés par leur état complet (ligne d'état)
     bool needsFill (int idx) const;
+    // v1.18.115 : cœur d'état connu de chaque plugin de la piste (par identifiant) : plus besoin de relire son état
+    // (Ampire : ~180 Ko) avant de tourner ses potards. Oublié dès que sa fenêtre s'ouvre ou qu'un preset du plugin est chargé.
+    std::map<juce::String, juce::String> knownCore;
+    std::map<juce::int64, juce::String> coreCache;                         // cœurs des états des presets (décodés une fois)
+    juce::String coreOf (const juce::String& state, int& numParams);
+    // v1.18.115 : détail du temps d'un changement de preset (ligne d'état)
+    enum { pfRead, pfKnobs, pfState, pfRemove, pfInsert, pfMove, pfRefresh, pfOnOff, pfFade, pfCapture, pfCount };
+    double prof[pfCount] {};
+    struct Prof { double& acc; double t0; Prof (double& a) : acc (a), t0 (juce::Time::getMillisecondCounterHiRes()) {} ~Prof() { acc += juce::Time::getMillisecondCounterHiRes() - t0; } };
     juce::String readState (int chainIndex);
     void fillStates (int idx);              // états des plugins du preset chargé, lus quand tout est calme
     int fillIdx = -1; double fillAt = 0.0;

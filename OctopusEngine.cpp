@@ -61,6 +61,7 @@ void OctopusEngine::tick()
 
 void OctopusEngine::refreshNow()
 {
+    Prof pf (prof[pfRefresh]);
     const bool r = host.ready();
     juce::Array<FxInfo> now;
     if (r)
@@ -122,6 +123,8 @@ void OctopusEngine::refreshNow()
     }
     const auto st = host.statusText();
     const auto tn = r ? host.trackName() : juce::String();
+    // v1.18.115 : fenêtre d'un plugin ouverte -> on peut y changer de capture / IR : son état n'est plus « connu »
+    if (! knownCore.empty()) for (auto& f : now) if (f.open) knownCore.erase (f.guid);
 
     bool diff = r != ready || st != status || tn != track || now.size() != fx.size();
     for (int i = 0; ! diff && i < now.size(); ++i) diff = ! now.getReference (i).sameAs (fx.getReference (i));
@@ -1124,6 +1127,7 @@ bool OctopusEngine::load (int idx)
     if (reserveOn) syncParked();                        // v1.18.112 : réserve de plugins (piste cachée)
     juce::String err;
     loadRetuned.clear();
+    for (auto& x : prof) x = 0.0;
     const double loadStart = juce::Time::getMillisecondCounterHiRes();
     const int target = juce::jlimit (0, p.entries.size(), p.selfPos);
     auto chainIdx = [target] (int i) { return i < target ? i : i + 1; };
@@ -1140,7 +1144,7 @@ bool OctopusEngine::load (int idx)
     refreshNow();
     const bool trusted = cur != idx && trustCurrent();
     if (trusted) { now = presets[(size_t) cur].entries; nowSelf = juce::jlimit (0, now.size(), presets[(size_t) cur].selfPos); }
-    else if (! host.capture (now, nowSelf, err)) { say ("Load failed : " + err, 4000.0); return false; }
+    else { Prof pf (prof[pfCapture]); if (! host.capture (now, nowSelf, err)) { say ("Load failed : " + err, 4000.0); return false; } }
     auto onOf = [] (const Preset& q, int i) { return q.onStates.size() == q.entries.size() ? q.onStates[i] == "1" : ! ChainChunk::bypassed (q.entries[i]); };
 
     bool sameShape = now.size() == p.entries.size() && nowSelf == target;
@@ -1291,13 +1295,13 @@ bool OctopusEngine::load (int idx)
                 if (want[(size_t) k] != -1)
                 {
                     const int from = posOf (want[(size_t) k]);
-                    host.move (from, k);
+                    { Prof pf (prof[pfMove]); host.move (from, k); }
                     const int v = order[(size_t) from]; order.erase (order.begin() + from); order.insert (order.begin() + k, v);
                 }
                 else                                             // Octopus doit être ici : l'effet en trop passe juste après lui
                 {
                     const int s = posOf (-1);
-                    host.move (k, s);
+                    { Prof pf (prof[pfMove]); host.move (k, s); }
                     const int v = order[(size_t) k]; order.erase (order.begin() + k); order.insert (order.begin() + s, v);
                 }
             }
@@ -1337,7 +1341,8 @@ bool OctopusEngine::load (int idx)
         ins.add ({ p.entries[i], chainIdx (i) });
     }
     if (! ins.isEmpty()) quiet();                                // v1.18.113
-    const bool ok = host.insertEntries (ins, err);
+    bool ok = true;
+    { Prof pf (prof[pfInsert]); ok = host.insertEntries (ins, err); }
     host.endUndo ("preset " + label (idx));
 
     refreshNow();
@@ -1352,7 +1357,7 @@ bool OctopusEngine::load (int idx)
             if (juce::isPositiveAndBelow (bb, blk.size())) stompGuids[f].add ((ab ? "ab:" : "") + fx.getReference (blk[bb]).guid);
         }
     }
-    finishOnStates (p);                 // v1.18.110 : état ON / OFF exact de chaque bloc, quel que soit le chemin suivi
+    { Prof pf (prof[pfOnOff]); finishOnStates (p); }   // v1.18.110 : état ON / OFF exact de chaque bloc, quel que soit le chemin suivi
     cur = idx;
     viewBank = idx / kSlots;
     swSeen.clear();                     // v1.18.109 : états posés par le preset, pas par un clic dans une pédale
@@ -1371,9 +1376,14 @@ bool OctopusEngine::load (int idx)
         const int ms = (int) std::lround (juce::Time::getMillisecondCounterHiRes() - loadStart);
         juce::StringArray rt;
         for (auto& n : loadRetuned) rt.addIfNotAlreadyThere (FxCat::shortName (n));
+        // v1.18.115 : détail des étapes de plus de 2 ms
+        static const char* pfName[] = { "read", "knobs", "state", "remove", "load", "move", "scan", "on/off", "fade", "track" };
+        juce::StringArray dt;
+        for (int k = 0; k < pfCount; ++k) if (prof[k] >= 2.0) dt.add (juce::String (pfName[k]) + " " + juce::String ((int) std::lround (prof[k])));
         say (label (idx) + "  " + displayName (idx) + "   " + juce::String (ms) + " ms"
+             + (dt.isEmpty() ? juce::String() : "  [" + dt.joinIntoString (" · ") + "]")
              + (rl.isEmpty() ? juce::String() : "  (reloaded : " + rl.joinIntoString (", ") + ")")
-             + (rt.isEmpty() ? juce::String() : "  (state : " + rt.joinIntoString (", ") + ")"));
+             + (rt.isEmpty() ? juce::String() : "  (state : " + rt.joinIntoString (", ") + ")"), 8000.0);
     }
     changed();
     return ok;
@@ -1820,7 +1830,13 @@ bool OctopusEngine::applyState (int chainIndex, const Preset& p, int i)
     quiet();                                                     // v1.18.113
     const auto& s = p.states[i];
     const int nl = s.indexOfChar ('\n');
-    const bool ok = host.setFxState (chainIndex, s.substring (0, nl), s.substring (nl + 1));
+    bool ok = false;
+    { Prof pf (prof[pfState]); ok = host.setFxState (chainIndex, s.substring (0, nl), s.substring (nl + 1)); }
+    if (juce::isPositiveAndBelow (chainIndex, fx.size()))
+    {
+        int m = 0; const auto core = ok ? coreOf (s, m) : juce::String();
+        if (core.isNotEmpty()) knownCore[fx.getReference (chainIndex).guid] = core; else knownCore.erase (fx.getReference (chainIndex).guid);
+    }
     // v1.18.112 : temps mis par ce plugin pour prendre un état (Ampire : charger une capture NAM). Au-delà de 40 ms,
     // on préfère garder deux exemplaires (un en réserve, déjà dans l'autre état) : les allers-retours deviennent instantanés
     if (ok) retuneMs[ChainChunk::typeLine (p.entries[i])] = juce::Time::getMillisecondCounterHiRes() - t0;
@@ -1855,6 +1871,7 @@ void OctopusEngine::fillStates (int idx)
             for (int k = 0; same && k < vals.size(); ++k) same = std::abs (host.getParam (c, k) - vals[k].getDoubleValue()) < 1e-5;
             if (! same) continue;                                 // réglé à la main depuis : on ne garde rien
             const auto st = readState (c);
+            { int m = 0; const auto core = st.isNotEmpty() ? coreOf (st, m) : juce::String(); if (core.isNotEmpty()) knownCore[fx.getReference (c).guid] = core; }
             if (st.isNotEmpty() && st != p.states[i]) { p.states.set (i, st); any = true; }
             continue;
         }
@@ -1862,6 +1879,7 @@ void OctopusEngine::fillStates (int idx)
         // (l'état enregistré peut venir d'une ancienne version du plugin : il ne ressemblerait plus à l'état réel)
         const auto st = readState (c);
         if (st.isEmpty()) continue;
+        { int m = 0; const auto core = coreOf (st, m); if (core.isNotEmpty()) knownCore[fx.getReference (c).guid] = core; }
         if (st != p.states[i]) { p.states.set (i, st); any = true; }
         const auto pr = readParams (c, st);
         if (pr.isNotEmpty()) { p.params.set (i, pr); any = true; }
@@ -1921,6 +1939,7 @@ void OctopusEngine::emptyReserve()
 
 void OctopusEngine::parkOrRemove (int c, const juce::String& typeLine, const juce::String& state)
 {
+    Prof pf (prof[pfRemove]);
     quiet();                                                     // v1.18.113
     const auto f = host.info (c);
     const bool js = typeLine.startsWith ("<JS") || f.name.startsWith ("JS");
@@ -2031,7 +2050,7 @@ juce::String OctopusEngine::stateCore (const juce::String& state, int& numParams
 juce::String OctopusEngine::readParams (int chainIndex, const juce::String& state)
 {
     int m = 0;
-    if (stateCore (state, m).isEmpty()) return {};
+    if (coreOf (state, m).isEmpty()) return {};
     m = juce::jmin (m, host.numParams (chainIndex));             // les paramètres du plugin viennent en premier chez JUCE
     juce::StringArray v;
     for (int k = 0; k < m; ++k) v.add (juce::String (host.getParam (chainIndex, k), 8));
@@ -2041,13 +2060,26 @@ juce::String OctopusEngine::readParams (int chainIndex, const juce::String& stat
 bool OctopusEngine::retune (int chainIndex, const Preset& p, int i)
 {
     if (! hasState (p, i)) return false;
-    if (juce::isPositiveAndBelow (i, p.params.size()) && p.params[i].isNotEmpty())
+    if (juce::isPositiveAndBelow (i, p.params.size()) && p.params[i].isNotEmpty() && juce::isPositiveAndBelow (chainIndex, fx.size()))
     {
         int mWant = 0, mLive = 0;
-        const auto want = stateCore (p.states[i], mWant);
-        const auto live = want.isNotEmpty() ? readState (chainIndex) : juce::String();
-        if (want.isNotEmpty() && live.isNotEmpty() && stateCore (live, mLive) == want)
+        const auto want = coreOf (p.states[i], mWant);
+        const auto guid = fx.getReference (chainIndex).guid;
+        juce::String liveCore;
+        if (want.isNotEmpty())
         {
+            auto it = knownCore.find (guid);
+            if (it != knownCore.end()) liveCore = it->second;          // v1.18.115 : déjà connu, aucune lecture
+            else
+            {
+                Prof pf (prof[pfRead]);
+                const auto live = readState (chainIndex);
+                liveCore = live.isNotEmpty() ? coreOf (live, mLive) : juce::String();
+            }
+        }
+        if (want.isNotEmpty() && liveCore == want)
+        {
+            Prof pf (prof[pfKnobs]);
             const auto vals = juce::StringArray::fromTokens (p.params[i], ",", "");
             bool inv = false;
             const int sw = pedalBypassParam (chainIndex, inv);  // interrupteur de la pédale : posé ensuite (finishOnStates)
@@ -2060,10 +2092,22 @@ bool OctopusEngine::retune (int chainIndex, const Preset& p, int i)
             }
             for (int k = 0; ok && k < vals.size(); ++k)
                 if (k != sw) ok = std::abs (host.getParam (chainIndex, k) - vals[k].getDoubleValue()) < 1e-4;
-            if (ok) return true;
+            if (ok) { knownCore[guid] = want; return true; }
         }
+        knownCore.erase (guid);
     }
     return applyState (chainIndex, p, i);
+}
+
+juce::String OctopusEngine::coreOf (const juce::String& state, int& numParams)
+{
+    const auto h = state.hashCode64() ^ (juce::int64) state.length();
+    auto it = coreCache.find (h);
+    if (it != coreCache.end()) { numParams = it->second.getTrailingIntValue(); return it->second.upToLastOccurrenceOf ("\x01", false, false); }
+    const auto c = stateCore (state, numParams);
+    if (coreCache.size() > 256) coreCache.clear();
+    coreCache[h] = c + "\x01" + juce::String (numParams);
+    return c;
 }
 
 bool OctopusEngine::needsFill (int idx) const

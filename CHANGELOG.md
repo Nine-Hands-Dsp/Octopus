@@ -1,5 +1,11 @@
 # Octopus — changelog
 
+## 1.18.115 (19 déc. 2026)
+- Changement de preset plus rapide : Octopus retient la capture / l'IR / le mode de chaque plugin de la piste et ne relit plus son état (Ampire : environ 180 Ko) avant de tourner ses potards. Dès que la fenêtre du plugin est ouverte ou qu'un preset du plugin est chargé, l'état est relu au prochain changement (on a pu y changer de capture).
+- États des presets décodés une seule fois (plus à chaque changement).
+- Ligne d'état : détail du temps d'un changement de preset entre crochets (read = lecture d'état, knobs = potards, state = réglage complet, remove = retrait, load = chargement, move = déplacement, scan = relecture de la chaîne, on/off, fade = fondu, track = relecture de la piste), affichée 8 s.
+- Tests du simulateur REAPER : aucun état relu entre 1A et 1B une fois la capture connue, état relu après ouverture de la fenêtre du plugin.
+
 ## 1.18.114 (18 déc. 2026)
 - Presets avec voies parallèles (Split / Path / Merge) : Octopus ne reconnaissait jamais ses propres blocs de routage sur la piste (REAPER les nomme par leur description, « JS: Nine Hands Split », le preset par leur fichier). Conséquences corrigées : la piste était relue en entière à chaque changement de preset, le passage rapide entre presets de même chaîne ne s'appliquait pas, et les réglages des plugins n'étaient jamais mémorisés (bibliothèque des presets plus mise à jour).
 - Photo des réglages : chaque preset mémorise la position des potards de chaque plugin. Même plugin, même capture NAM / IR / mode, potards différents : Octopus tourne les potards (comme un contrôleur MIDI) au lieu de recharger le plugin. Ampire, Anode et les autres ne sont plus rechargés entre deux presets qui ne diffèrent que par leurs réglages. Si la capture ou l'IR change, le plugin reçoit son réglage complet comme avant.
