@@ -164,6 +164,11 @@ private:
     int libRev = 0;
     int libTick = 0;
     juce::MemoryBlock libBin;                           // v1.18.112 : contenu de la bibliothèque (binaire)
+    std::atomic<bool> quietWant { false };              // v1.18.113 : fondu pendant un changement de preset
+    std::atomic<float> quietGain { 1.0f };
+    std::atomic<double> lastBlockMs { 0.0 };
+    float quietGainSm = 1.0f;
+    int quietHold = 0;
     std::atomic<bool> libWriting { false };
     std::shared_ptr<bool> libAlive = std::make_shared<bool> (true);
     juce::ThreadPool libPool { 1 };

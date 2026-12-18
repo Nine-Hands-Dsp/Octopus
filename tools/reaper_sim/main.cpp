@@ -652,40 +652,41 @@ int main()
     // ---- v1.18.112 : réserve de plugins (piste cachée) : un plugin retiré par un preset revient sans être rechargé
     {
         gParent = &tr;
+        eng.setReserve (true);                                         // réserve au choix depuis 1.18.113
         tr.fx.clear(); tr.rec.clear();
         auto o = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); o.token = &token; tr.fx.push_back (o);
         tr.fx.push_back (makeFx ("VST3: Doorn (NINE HANDS | DSP)"));
-        tr.fx.push_back (makeFx ("VST3: Holyverb (NINE HANDS | DSP)"));
-        tr.fx[2].params = { 0.2, 0.5, 0.5 };
-        eng.refreshNow(); eng.save (12);                            // 3A : Doorn, Holyverb
-        tr.fx.erase (tr.fx.begin() + 1, tr.fx.end());
         tr.fx.push_back (makeFx ("VST3: Pipeline (NINE HANDS | DSP)"));
+        tr.fx[2].params = { 0.2, 0.5, 0.5 };
+        eng.refreshNow(); eng.save (12);                            // 3A : Doorn, Pipeline
+        tr.fx.erase (tr.fx.begin() + 1, tr.fx.end());
+        tr.fx.push_back (makeFx ("VST3: CHROMA (NINE HANDS | DSP)"));
         tr.fx.push_back (makeFx ("VST3: ReaEQ (Cockos)"));
         tr.fx[2].enabled = false;
         const int pipeS = tr.fx[1].serial, eqS = tr.fx[2].serial;
-        eng.refreshNow(); eng.save (13);                            // 3B : Pipeline, ReaEQ (coupé)
+        eng.refreshNow(); eng.save (13);                            // 3B : CHROMA, ReaEQ (coupé)
         const auto tracksBefore = gTracks.size();
         eng.load (12);
-        check (names (tr) == "[OCTO] > Doorn > Holyverb" && std::abs (tr.fx[2].params[0] - 0.2) < 1e-9, "réserve : 3A rappelé (" + names (tr) + ")");
+        check (names (tr) == "[OCTO] > Doorn > Pipeline" && std::abs (tr.fx[2].params[0] - 0.2) < 1e-9, "réserve : 3A rappelé (" + names (tr) + ")");
         const int doS = tr.fx[1].serial, hoS = tr.fx[2].serial;
         FakeTrack* cache = nullptr;
         for (auto& t : gTracks) if (t->name.startsWith ("Octopus cache")) cache = t.get();
         check (cache != nullptr && gTracks.size() == tracksBefore + 1 && cache->fx.size() == 2 && ! cache->fx[0].enabled && ! cache->fx[1].enabled
                && cache->info["B_SHOWINTCP"] == 0.0 && cache->info["B_SHOWINMIXER"] == 0.0 && cache->info["B_MAINSEND"] == 0.0 && cache->info["B_MUTE"] == 1.0,
-               "Pipeline et ReaEQ en réserve : piste cachée, muette, sans envoi, plugins coupés");
+               "CHROMA et ReaEQ en réserve : piste cachée, muette, sans envoi, plugins coupés");
         eng.load (13);
-        check (names (tr) == "[OCTO] > Pipeline > ReaEQ(off)" && tr.fx[1].serial == pipeS && tr.fx[2].serial == eqS,
-               "3B : Pipeline et ReaEQ repris de la réserve, sans rechargement (" + names (tr) + ")");
+        check (names (tr) == "[OCTO] > CHROMA > ReaEQ(off)" && tr.fx[1].serial == pipeS && tr.fx[2].serial == eqS,
+               "3B : CHROMA et ReaEQ repris de la réserve, sans rechargement (" + names (tr) + ")");
         check (eng.message().contains ("ms") && ! eng.message().contains ("reloaded"), "aucun plugin rechargé : " + eng.message());
         eng.load (12);
-        check (names (tr) == "[OCTO] > Doorn > Holyverb" && tr.fx[1].serial == doS && tr.fx[2].serial == hoS && std::abs (tr.fx[2].params[0] - 0.2) < 1e-9,
-               "3A : Doorn et Holyverb repris de la réserve, même exemplaires, mêmes réglages");
+        check (names (tr) == "[OCTO] > Doorn > Pipeline" && tr.fx[1].serial == doS && tr.fx[2].serial == hoS && std::abs (tr.fx[2].params[0] - 0.2) < 1e-9,
+               "3A : Doorn et Pipeline repris de la réserve, mêmes exemplaires, mêmes réglages");
 
         // plugin lourd (prise d'état > 40 ms) : deux exemplaires, allers-retours sans aucune prise d'état
         tr.fx[2].params = { 0.9, 0.5, 0.5 };
-        eng.refreshNow(); eng.save (14);                            // 3C : même chaîne, Holyverb à 0.9
+        eng.refreshNow(); eng.save (14);                            // 3C : même chaîne, Pipeline à 0.9
         gSlowStateMs = 60;
-        eng.load (12);                                              // 1re fois : Holyverb réglé (lent, mesuré)
+        eng.load (12);                                              // 1re fois : Pipeline réglé (lent, mesuré)
         eng.load (14);                                              // lourd : 2e exemplaire chargé, le 1er en réserve
         gStateSets = 0;
         const int s14 = tr.fx[2].serial;
@@ -695,6 +696,13 @@ int main()
         check (tr.fx[2].serial == s14 && s12 != s14 && gStateSets == 0 && std::abs (tr.fx[2].params[0] - 0.9) < 1e-9,
                "plugin lourd : deux exemplaires échangés via la réserve, aucune prise d'état (" + String (gStateSets) + ")");
         gSlowStateMs = 0;
+        // reverb : jamais en réserve (elle reviendrait avec la fin de son ancienne queue), elle est retirée
+        tr.fx.push_back (makeFx ("VST3: Holyverb (NINE HANDS | DSP)"));
+        eng.refreshNow(); eng.save (15);
+        const auto cacheN = cache->fx.size();
+        eng.load (12);
+        bool holyParked = false; for (auto& f : cache->fx) holyParked |= f.name.contains ("Holyverb");
+        check (! holyParked && cache->fx.size() == cacheN, "reverb retirée sans passer par la réserve (queue jamais rejouée)");
         // aléatoire : 4 presets de chaînes très différentes, 300 rappels : chaîne et ON / OFF toujours exacts
         {
             const char* pool[] = { "VST3: Doorn (NINE HANDS | DSP)", "VST3: Holyverb (NINE HANDS | DSP)", "VST3: Pipeline (NINE HANDS | DSP)",
@@ -731,7 +739,28 @@ int main()
         }
         eng.setReserve (false);
         check (cache->fx.empty(), "réserve désactivée : vidée");
-        eng.setReserve (true);
+        gParent = nullptr;
+    }
+
+    // ---- v1.18.113 : son baissé seulement quand le changement touche aux plugins (pas pour un simple ON / OFF)
+    {
+        gParent = &tr;
+        tr.fx.clear(); tr.rec.clear();
+        auto o = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); o.token = &token; tr.fx.push_back (o);
+        tr.fx.push_back (makeFx ("VST3: Doorn (NINE HANDS | DSP)"));
+        tr.fx.push_back (makeFx ("VST3: Pipeline (NINE HANDS | DSP)"));
+        eng.refreshNow(); eng.save (30);
+        tr.fx[1].enabled = false; eng.refreshNow(); eng.save (31);
+        tr.fx[2].params = { 0.7, 0.5, 0.5 }; eng.refreshNow(); eng.save (32);
+        int quietOn = 0, quietOff = 0;
+        eng.onQuiet = [&] (bool on) { (on ? quietOn : quietOff)++; };
+        eng.load (30);
+        quietOn = quietOff = 0;
+        eng.load (31);                                              // 30 -> 31 : Doorn coupé, rien d'autre
+        const bool silentSwitch = quietOn == 0;
+        eng.load (32);
+        check (silentSwitch && quietOn == 1 && quietOff == 1, "son baissé seulement quand un plugin est réglé ou chargé (ON / OFF seul : jamais)");
+        eng.onQuiet = nullptr;
         gParent = nullptr;
     }
 

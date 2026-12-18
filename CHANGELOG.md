@@ -1,5 +1,11 @@
 # Octopus — changelog
 
+## 1.18.113 (18 déc. 2026)
+- Changement de preset sans bruit de transition : quand un changement touche aux plugins (plugin rechargé, réglé ou déplacé), Octopus baisse le son à sa sortie le temps du changement (fondu de 4 ms, silence, puis retour en 30 ms). Un simple ON / OFF de blocs (mode STOMP, presets qui ne diffèrent que par les blocs allumés) n'est jamais coupé.
+- Réserve de plugins désormais au choix, désactivée par défaut (clic droit > Preset switching > Keep removed plug-ins loaded) : avec elle, des plugins changeaient de piste pendant la lecture, ce qui pouvait ralentir le changement et faire un son étrange.
+- Réserve : les delays, reverbs et effets à queue n'y vont plus jamais (ils revenaient avec la fin de leur ancienne queue).
+- Tests du simulateur REAPER : son baissé seulement quand un plugin est réglé ou chargé, reverb jamais mise en réserve.
+
 ## 1.18.112 (18 déc. 2026)
 - Réserve de plugins (nouveau, active par défaut) : un plugin retiré par un changement de preset n'est plus détruit. Il part, coupé (aucun calcul), sur une piste cachée propre à cet Octopus (« Octopus cache … », masquée, muette, sans envoi au master) et revient instantanément, sans rechargement, quand un preset le redemande. Jusqu'à 12 plugins, le plus ancien est libéré au-delà. Clic droit > Preset switching : activer / désactiver, vider la réserve.
 - Plugins lourds (prise de réglage de plus de 40 ms, ex. Ampire qui recharge sa capture NAM) : au lieu de recharger le même exemplaire à chaque changement, Octopus garde un exemplaire par réglage dans la réserve ; les allers-retours entre deux presets deviennent instantanés.

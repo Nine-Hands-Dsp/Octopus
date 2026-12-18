@@ -1082,6 +1082,7 @@ bool OctopusEngine::load (int idx)
     // tous les plugins (et de tout le projet quand des effets sont rechargés) : c'était la plus grosse part du temps.
     struct UndoMute { ChainHost& h; UndoMute (ChainHost& x) : h (x) { h.muteUndo (true); } ~UndoMute() { h.muteUndo (false); } } undoMute (host);
     struct Loading { bool& b; Loading (bool& x) : b (x) { b = true; } ~Loading() { b = false; } } loadingFlag (inLoad);   // v1.18.109
+    struct QuietEnd { OctopusEngine& e; ~QuietEnd() { e.endQuiet(); } } quietEnd { *this };                            // v1.18.113
     if (! p.saved)
     {
         // preset vide : écran vide comme au démarrage (tous les effets retirés, sauf Octopus), prêt à être construit puis enregistré
@@ -1315,6 +1316,7 @@ bool OctopusEngine::load (int idx)
         if (r >= 0 && unparkInto (r, chainIdx (i) - ins.size(), p, i)) { fromReserve.add (i); continue; }
         ins.add ({ p.entries[i], chainIdx (i) });
     }
+    if (! ins.isEmpty()) quiet();                                // v1.18.113
     const bool ok = host.insertEntries (ins, err);
     host.endUndo ("preset " + label (idx));
 
@@ -1789,6 +1791,7 @@ bool OctopusEngine::applyState (int chainIndex, const Preset& p, int i)
 {
     const double t0 = juce::Time::getMillisecondCounterHiRes();
     if (! hasState (p, i)) return false;
+    quiet();                                                     // v1.18.113
     const auto& s = p.states[i];
     const int nl = s.indexOfChar ('\n');
     const bool ok = host.setFxState (chainIndex, s.substring (0, nl), s.substring (nl + 1));
@@ -1868,9 +1871,11 @@ void OctopusEngine::emptyReserve()
 
 void OctopusEngine::parkOrRemove (int c, const juce::String& typeLine, const juce::String& state)
 {
+    quiet();                                                     // v1.18.113
     const auto f = host.info (c);
     const bool js = typeLine.startsWith ("<JS") || f.name.startsWith ("JS");
-    if (reserveOn && ! js && Routing::roleOf (f) == Routing::none && host.parkFx (c))
+    // v1.18.113 : jamais de delay / reverb / freeze en réserve : ils reviendraient avec la fin de leur ancienne queue
+    if (reserveOn && ! js && ! keepsTrails (f.original) && Routing::roleOf (f) == Routing::none && host.parkFx (c))
     {
         parked.push_back ({ f.guid, f.original, typeLine, state, juce::Time::getMillisecondCounterHiRes() });
         while ((int) parked.size() > kReserveMax)              // réserve pleine : le plus ancien est détruit
@@ -1907,6 +1912,7 @@ int OctopusEngine::reserveFind (const Preset& p, int i, bool exactOnly) const
 bool OctopusEngine::unparkInto (int k, int at, const Preset& p, int i)
 {
     if (! juce::isPositiveAndBelow (k, (int) parked.size())) return false;
+    quiet();                                                     // v1.18.113
     const auto x = parked[(size_t) k];
     parked.erase (parked.begin() + k);
     if (! host.unparkFx (x.guid, at)) return false;
