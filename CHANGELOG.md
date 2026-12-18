@@ -3,6 +3,7 @@
 ## 1.18.111 (18 déc. 2026)
 - Demande : « applique toutes tes recommandations » (comparatif GitHub / NAS du 18 déc.).
 - MIDI : un CC appris ne répond plus que sur le canal MIDI où il a été appris (avant : le même numéro de CC sur n'importe quel canal déclenchait la commande). Les assignations des projets enregistrés avant gardent « tous les canaux ».
+- Tests de compilation (simulateur REAPER) mis à jour au comportement des presets depuis la 1.18.108 : un plugin déjà chargé mais réglé autrement est gardé et reçoit son réglage (il n'est plus rechargé) ; le test du plugin désinstallé retire maintenant ce plugin de la piste. Les deux tests échouaient depuis le retour de la version du NAS et bloquaient la publication.
 
 ## 1.18.110 (9 déc. 2026)
 - Effets entendus sans être activés (pitch, delay) : le MIDI qui commande Octopus (Program Change des presets, CC appris par les footswitches) continuait vers les pédales de la piste. Un Program Change du Chocolate faisait charger un preset d'usine à Wharry (qui se rallume tout seul) et à Eight Echo. Ce MIDI s'arrête maintenant dans Octopus ; le reste (notes, CC d'expression appris directement par une pédale, CC envoyés par un double appui) continue.
