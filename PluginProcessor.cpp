@@ -603,7 +603,7 @@ void OctopusProcessor::syncLibrary()
                 auto noStates = [] (juce::ValueTree t)
                 {
                     t = t.createCopy();
-                    for (auto pr : t) for (auto fxT : pr) fxT.removeProperty ("state", nullptr);
+                    for (auto pr : t) for (auto fxT : pr) { fxT.removeProperty ("state", nullptr); fxT.removeProperty ("params", nullptr); }
                     return binOf (t);
                 };
                 const bool differ = noStates (mine) != noStates (lib);

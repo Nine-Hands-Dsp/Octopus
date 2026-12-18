@@ -1,4 +1,5 @@
 #pragma once
+#include <set>
 #include <map>
 #include <juce_data_structures/juce_data_structures.h>
 #include "ChainHost.h"
@@ -30,6 +31,9 @@ public:
         // v1.18.108 : état de chaque plugin tel que REAPER le donne ("vst_chunk\n<base64>" / "clap_chunk\n..."), vide si
         // inconnu : permet de régler un plugin déjà chargé sur ce preset sans le recharger (ni relire la piste)
         juce::StringArray states;
+        // v1.18.114 : position des potards de chaque plugin (valeurs normalisées de REAPER, « v0,v1,... »), vide si inconnue :
+        // même plugin, même capture / IR / mode, potards différents -> les potards sont tournés, rien n'est rechargé
+        juce::StringArray params;
     };
 
     explicit OctopusEngine (ChainHost& host);
@@ -288,8 +292,14 @@ private:
     bool fastSwitch (int idx, juce::Array<int>& reload);   // v1.18.101 : changement sans lecture de la piste
     // v1.18.108 : la piste a toujours la chaîne du preset en cours (mêmes effets, même ordre) : on peut s'y fier sans la relire
     bool trustCurrent() const;
+    static juce::String stateCore (const juce::String& state, int& numParams);   // v1.18.114 : état sans les valeurs des potards
     static bool hasState (const Preset& p, int i) { return juce::isPositiveAndBelow (i, p.states.size()) && p.states[i].containsChar ('\n'); }
     bool applyState (int chainIndex, const Preset& p, int i);
+    bool retune (int chainIndex, const Preset& p, int i);                 // v1.18.114 : potards si possible, sinon état complet
+    juce::String readParams (int chainIndex, const juce::String& state);
+    std::set<int> refreshed;                                               // v1.18.114 : presets dont l'état a été relu cette session
+    juce::StringArray loadRetuned;                                         // plugins réglés par leur état complet (ligne d'état)
+    bool needsFill (int idx) const;
     juce::String readState (int chainIndex);
     void fillStates (int idx);              // états des plugins du preset chargé, lus quand tout est calme
     int fillIdx = -1; double fillAt = 0.0;

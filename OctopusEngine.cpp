@@ -1047,6 +1047,9 @@ bool OctopusEngine::save (int idx)
     p.selfPos = selfPos;
     p.states.clear();
     for (int i = 0; i < p.entries.size(); ++i) p.states.add (readState (i < selfPos ? i : i + 1));   // v1.18.108
+    p.params.clear();
+    for (int i = 0; i < p.entries.size(); ++i) p.params.add (readParams (i < selfPos ? i : i + 1, p.states[i]));   // v1.18.114
+    refreshed.insert (idx);
     p.onStates.clear();
     for (auto i : blk) p.onStates.add (fx.getReference (i).enabled ? "1" : "0");
     if (p.onStates.size() != p.entries.size()) p.onStates.clear();
@@ -1068,6 +1071,22 @@ bool OctopusEngine::save (int idx)
 }
 
 static bool onlySwitchDiffers (const juce::String& a, const juce::String& b);
+
+// v1.18.114 : effet de la piste == effet enregistré ? Pour un JS, REAPER donne son nom de description (« JS: Nine Hands
+// Split ») alors que le preset garde le chemin du fichier (« NINE HANDS/Routing/nh_split.jsfx ») : les deux ne se
+// ressemblaient jamais, et toute chaîne avec des voies parallèles était relue en entier à chaque changement de preset
+// (pas de passage rapide, pas de mémorisation des réglages des plugins).
+static bool fxMatches (const FxInfo& f, const juce::String& entry)
+{
+    const auto dn = ChainChunk::displayName (entry);
+    if (f.original == dn) return true;
+    FxInfo look; look.original = look.name = dn;
+    const int role = Routing::roleOf (look);
+    if (role != Routing::none) return Routing::roleOf (f) == role;
+    if (! ChainChunk::typeLine (entry).startsWith ("<JS") || ! f.original.startsWithIgnoreCase ("JS")) return false;
+    const auto stem = dn.fromLastOccurrenceOf ("/", false, false).upToLastOccurrenceOf (".", false, false);
+    return stem.isNotEmpty() && (f.original.containsIgnoreCase (stem) || f.name.containsIgnoreCase (stem));
+}
 
 // Rappel d'un preset sans recréer ce qui n'a pas changé :
 //   - même suite d'effets (mêmes plugins, même ordre) : seuls les blocs dont les réglages diffèrent sont rechargés,
@@ -1104,6 +1123,7 @@ bool OctopusEngine::load (int idx)
     for (auto& e : p.entries) if (e.contains ("nh_split")) { installRouting(); host.ensureChannels (Routing::kChannels); break; }
     if (reserveOn) syncParked();                        // v1.18.112 : réserve de plugins (piste cachée)
     juce::String err;
+    loadRetuned.clear();
     const double loadStart = juce::Time::getMillisecondCounterHiRes();
     const int target = juce::jlimit (0, p.entries.size(), p.selfPos);
     auto chainIdx = [target] (int i) { return i < target ? i : i + 1; };
@@ -1154,7 +1174,7 @@ bool OctopusEngine::load (int idx)
                 for (int k = 0; done && k < vp.size(); ++k)
                     if (vp[k] != "-") done = host.setParamReal (chainIdx (i), k, vp[k].getDoubleValue());
                 // v1.18.108 : même plugin, autres réglages : état du preset appliqué sans rechargement
-                if (! done && roleAt (chainIdx (i)) == Routing::none && reserveFind (p, i, true) < 0 && ! preferSwap (p, i) && applyState (chainIdx (i), p, i)) done = true;
+                if (! done && roleAt (chainIdx (i)) == Routing::none && reserveFind (p, i, true) < 0 && ! preferSwap (p, i) && retune (chainIdx (i), p, i)) done = true;
                 if (! done) { reload.add (i); continue; }
             }
             const bool on = ! ChainChunk::bypassed (p.entries[i]), off = ChainChunk::offline (p.entries[i]);
@@ -1288,7 +1308,7 @@ bool OctopusEngine::load (int idx)
         {
             const int i = order[(size_t) k]; if (i < 0) continue;
             const int j = keepOf[(size_t) i];
-            if (retune[(size_t) i] == 1 && ! applyState (k, p, i)) { host.remove (k); keepOf[(size_t) i] = -1; continue; }   // rechargé plus bas
+            if (retune[(size_t) i] == 1 && ! this->retune (k, p, i)) { host.remove (k); keepOf[(size_t) i] = -1; continue; }   // rechargé plus bas
             if (retune[(size_t) i] == 2)
             {
                 const auto vp = ChainChunk::jsSliders (p.entries[i]);
@@ -1339,8 +1359,8 @@ bool OctopusEngine::load (int idx)
     sigLoaded = signature();
     sigPending = true;
     // v1.18.108 : états des plugins pas encore connus pour ce preset -> lus dans 1,5 s (le prochain passage sera direct)
-    for (int i = 0; i < p.entries.size(); ++i)
-        if (! hasState (p, i) && ! ChainChunk::typeLine (p.entries[i]).startsWith ("<JS")) { fillIdx = idx; fillAt = juce::Time::getMillisecondCounterHiRes() + 1500.0; break; }
+    // v1.18.114 : et les potards ; état relu une fois par session (plugin mis à jour depuis l'enregistrement)
+    if (needsFill (idx)) { fillIdx = idx; fillAt = juce::Time::getMillisecondCounterHiRes() + 1500.0; }
     if (p.semi >= 0 && semiApply) semiApply (p.semi);                    // transposition enregistrée avec ce preset
     if (! ok) say (label (idx) + " : " + err, 5000.0);
     else
@@ -1349,8 +1369,11 @@ bool OctopusEngine::load (int idx)
         juce::StringArray rl;
         for (auto i : reload) if (! fromReserve.contains (i)) rl.addIfNotAlreadyThere (FxCat::shortName (ChainChunk::displayName (p.entries[i])));
         const int ms = (int) std::lround (juce::Time::getMillisecondCounterHiRes() - loadStart);
+        juce::StringArray rt;
+        for (auto& n : loadRetuned) rt.addIfNotAlreadyThere (FxCat::shortName (n));
         say (label (idx) + "  " + displayName (idx) + "   " + juce::String (ms) + " ms"
-             + (rl.isEmpty() ? juce::String() : "  (reloaded : " + rl.joinIntoString (", ") + ")"));
+             + (rl.isEmpty() ? juce::String() : "  (reloaded : " + rl.joinIntoString (", ") + ")")
+             + (rt.isEmpty() ? juce::String() : "  (state : " + rt.joinIntoString (", ") + ")"));
     }
     changed();
     return ok;
@@ -1381,7 +1404,7 @@ bool OctopusEngine::fastSwitch (int idx, juce::Array<int>& reload)
     auto ci = [target] (int i) { return i < target ? i : i + 1; };
     if (fx.size() != n + 1 || ! fx.getReference (target).isSelf) return false;
     for (int i = 0; i < n; ++i)                                  // la piste a toujours la chaîne du preset en cours
-        if (fx.getReference (ci (i)).original != ChainChunk::displayName (a.entries[i])) return false;
+        if (! fxMatches (fx.getReference (ci (i)), a.entries[i])) return false;
     auto onOf = [] (const Preset& q, int i) { return q.onStates.size() == q.entries.size() ? q.onStates[i] == "1" : ! ChainChunk::bypassed (q.entries[i]); };
     juce::Array<int> keep, sliders;
     for (int i = 0; i < n; ++i)
@@ -1398,7 +1421,7 @@ bool OctopusEngine::fastSwitch (int idx, juce::Array<int>& reload)
         else if (roleAt (ci (i)) == Routing::none && hasState (p, i))
         {
             if (reserveFind (p, i, true) >= 0 || preferSwap (p, i)) reload.add (i);
-            else if (applyState (ci (i), p, i)) keep.add (i);
+            else if (retune (ci (i), p, i)) keep.add (i);
             else reload.add (i);
         }
         else reload.add (i);
@@ -1568,6 +1591,7 @@ juce::ValueTree OctopusEngine::presetToTree (const Preset& p, int idx, bool with
         juce::ValueTree fxT ("FX");
         fxT.setProperty ("chunk", p.entries[i], nullptr);
         if (withStates && hasState (p, i)) fxT.setProperty ("state", p.states[i], nullptr);
+        if (withStates && juce::isPositiveAndBelow (i, p.params.size()) && p.params[i].isNotEmpty()) fxT.setProperty ("params", p.params[i], nullptr);
         t.appendChild (fxT, nullptr);
     }
     return t;
@@ -1588,7 +1612,7 @@ OctopusEngine::Preset OctopusEngine::presetFromTree (const juce::ValueTree& t)
         for (auto& x : s) if (x.isNotEmpty()) p.stomp[f].add (x.getIntValue());
     }
     for (auto c : t)
-        if (c.hasType ("FX")) { p.entries.add (c["chunk"].toString()); p.states.add (c["state"].toString()); }
+        if (c.hasType ("FX")) { p.entries.add (c["chunk"].toString()); p.states.add (c["state"].toString()); p.params.add (c["params"].toString()); }
     return p;
 }
 
@@ -1650,6 +1674,7 @@ void OctopusEngine::replacePresets (const juce::ValueTree& t)
 {
     if (! t.hasType ("OCTOPUS_BANKS")) return;
     for (auto& p : presets) p = Preset();
+    refreshed.clear();                                   // v1.18.114 : états à relire une fois
     const int ver = (int) t.getProperty ("version", 1);
     for (auto c : t)
         if (c.hasType ("PRESET"))
@@ -1701,6 +1726,7 @@ void OctopusEngine::fromTree (const juce::ValueTree& root)
 {
     if (! root.hasType ("OCTOPUS")) return;
     for (auto& p : presets) p = Preset();
+    refreshed.clear();
     const int ver = (int) root.getProperty ("version", 1);
     for (auto c : root)
         if (c.hasType ("PRESET"))
@@ -1776,7 +1802,7 @@ bool OctopusEngine::trustCurrent() const
     const int self = juce::jlimit (0, n, a.selfPos);
     if (! fx.getReference (self).isSelf) return false;
     for (int i = 0; i < n; ++i)
-        if (fx.getReference (i < self ? i : i + 1).original != ChainChunk::displayName (a.entries[i])) return false;
+        if (! fxMatches (fx.getReference (i < self ? i : i + 1), a.entries[i])) return false;
     return true;
 }
 
@@ -1798,6 +1824,7 @@ bool OctopusEngine::applyState (int chainIndex, const Preset& p, int i)
     // v1.18.112 : temps mis par ce plugin pour prendre un état (Ampire : charger une capture NAM). Au-delà de 40 ms,
     // on préfère garder deux exemplaires (un en réserve, déjà dans l'autre état) : les allers-retours deviennent instantanés
     if (ok) retuneMs[ChainChunk::typeLine (p.entries[i])] = juce::Time::getMillisecondCounterHiRes() - t0;
+    if (ok) loadRetuned.add (ChainChunk::displayName (p.entries[i]));
     return ok;
 }
 
@@ -1805,16 +1832,39 @@ void OctopusEngine::fillStates (int idx)
 {
     if (idx != cur || ! juce::isPositiveAndBelow (idx, kPresets)) return;
     refreshNow();
-    if (! trustCurrent() || modified()) return;                   // réglé à la main depuis : on ne garde rien
+    if (! trustCurrent()) return;                                 // la piste n'a plus la chaîne du preset
     auto& p = presets[(size_t) idx];
     while (p.states.size() < p.entries.size()) p.states.add ({});
+    while (p.params.size() < p.entries.size()) p.params.add ({});
+    const bool refresh = refreshed.count (idx) == 0;
+    refreshed.insert (idx);
     bool any = false;
     const int self = juce::jlimit (0, p.entries.size(), p.selfPos);
     for (int i = 0; i < p.entries.size(); ++i)
     {
-        if (hasState (p, i) || Routing::roleOf (fx.getReference (i < self ? i : i + 1)) != Routing::none) continue;
-        const auto st = readState (i < self ? i : i + 1);
-        if (st.isNotEmpty()) { p.states.set (i, st); any = true; }
+        const int c = i < self ? i : i + 1;
+        if (Routing::roleOf (fx.getReference (c)) != Routing::none || ChainChunk::typeLine (p.entries[i]).startsWith ("<JS")) continue;
+        const bool knownS = hasState (p, i), knownP = p.params[i].isNotEmpty();
+        if (knownS && knownP)
+        {
+            // v1.18.114 : potards toujours ceux du preset -> l'état relu remplace l'ancien (plugin mis à jour depuis,
+            // attributs ajoutés...) : sinon il ne ressemblerait plus jamais à l'état réel et tout serait rechargé
+            if (! refresh) continue;
+            const auto vals = juce::StringArray::fromTokens (p.params[i], ",", "");
+            bool same = vals.size() <= host.numParams (c);
+            for (int k = 0; same && k < vals.size(); ++k) same = std::abs (host.getParam (c, k) - vals[k].getDoubleValue()) < 1e-5;
+            if (! same) continue;                                 // réglé à la main depuis : on ne garde rien
+            const auto st = readState (c);
+            if (st.isNotEmpty() && st != p.states[i]) { p.states.set (i, st); any = true; }
+            continue;
+        }
+        // potards pas encore connus (preset enregistré avant la 1.18.114) : état relu aussi, le plugin vient de le recevoir
+        // (l'état enregistré peut venir d'une ancienne version du plugin : il ne ressemblerait plus à l'état réel)
+        const auto st = readState (c);
+        if (st.isEmpty()) continue;
+        if (st != p.states[i]) { p.states.set (i, st); any = true; }
+        const auto pr = readParams (c, st);
+        if (pr.isNotEmpty()) { p.params.set (i, pr); any = true; }
     }
     if (any) presetsChanged();                                            // gardé dans la bibliothèque des presets
 }
@@ -1924,4 +1974,112 @@ bool OctopusEngine::unparkInto (int k, int at, const Preset& p, int i)
     }
     if (ChainChunk::offline (p.entries[i])) host.setOffline (at, true);
     return true;
+}
+
+
+// ------------------------------------------------------------------ v1.18.114 : potards plutôt que rechargement
+// État d'un plugin JUCE (vst_chunk) : en-tête binaire, document XML, données privées de JUCE (bypass de l'hôte...).
+// Le « cœur » est le document XML sans les valeurs des paramètres (<PARAM id=".." value=".."/>) ni le numéro de version
+// du plugin : deux états de même cœur ne diffèrent que par leurs potards (même capture NAM, même IR, même mode...).
+// Vide si l'état n'a pas ce format (autre fabricant) : on ne prend alors aucun risque, l'état complet est appliqué.
+juce::String OctopusEngine::stateCore (const juce::String& state, int& numParams)
+{
+    numParams = 0;
+    const int nl = state.indexOfChar ('\n');
+    if (nl < 0 || ! state.startsWith ("vst_chunk")) return {};
+    juce::MemoryOutputStream mo;
+    if (! juce::Base64::convertFromBase64 (mo, state.substring (nl + 1).removeCharacters (" \r\n\t"))) return {};
+    const auto* d = static_cast<const char*> (mo.getData());
+    const size_t n = mo.getDataSize();
+    std::string raw (d, n);
+    const auto x0 = raw.find ("<?xml");
+    if (x0 == std::string::npos || raw.find ("<?xml", x0 + 5) != std::string::npos) return {};
+    const auto r0 = raw.find ('<', raw.find ("?>", x0) + 2);
+    if (r0 == std::string::npos) return {};
+    auto r1 = r0 + 1;
+    while (r1 < n && (std::isalnum ((unsigned char) raw[r1]) || raw[r1] == '_' || raw[r1] == '-')) ++r1;
+    const auto root = raw.substr (r0 + 1, r1 - r0 - 1);
+    if (root.empty()) return {};
+    const auto e0 = raw.rfind ("</" + root + ">");
+    if (e0 == std::string::npos || e0 < r0) return {};
+    std::string xml = raw.substr (r0, e0 - r0);
+    // numéro de version du plugin dans la balise racine
+    const auto tagEnd = xml.find ('>');
+    const auto v = xml.find (" version=\"");
+    if (v != std::string::npos && v < tagEnd) { const auto q = xml.find ('"', v + 10); if (q != std::string::npos) xml.erase (v, q + 1 - v); }
+    // valeurs des paramètres
+    std::string out; out.reserve (xml.size());
+    size_t pos = 0;
+    for (;;)
+    {
+        const auto t = xml.find ("<PARAM ", pos);
+        if (t == std::string::npos) { out.append (xml, pos, std::string::npos); break; }
+        const auto te = xml.find ('>', t);
+        if (te == std::string::npos) return {};
+        out.append (xml, pos, t - pos);
+        std::string tag = xml.substr (t, te + 1 - t);
+        const auto va = tag.find (" value=\"");
+        if (va != std::string::npos) { const auto q = tag.find ('"', va + 8); if (q != std::string::npos) tag.erase (va, q + 1 - va); }
+        out += tag;
+        ++numParams;
+        pos = te + 1;
+    }
+    if (numParams == 0) return {};
+    return juce::String::fromUTF8 (out.data(), (int) out.size());
+}
+
+juce::String OctopusEngine::readParams (int chainIndex, const juce::String& state)
+{
+    int m = 0;
+    if (stateCore (state, m).isEmpty()) return {};
+    m = juce::jmin (m, host.numParams (chainIndex));             // les paramètres du plugin viennent en premier chez JUCE
+    juce::StringArray v;
+    for (int k = 0; k < m; ++k) v.add (juce::String (host.getParam (chainIndex, k), 8));
+    return v.joinIntoString (",");
+}
+
+bool OctopusEngine::retune (int chainIndex, const Preset& p, int i)
+{
+    if (! hasState (p, i)) return false;
+    if (juce::isPositiveAndBelow (i, p.params.size()) && p.params[i].isNotEmpty())
+    {
+        int mWant = 0, mLive = 0;
+        const auto want = stateCore (p.states[i], mWant);
+        const auto live = want.isNotEmpty() ? readState (chainIndex) : juce::String();
+        if (want.isNotEmpty() && live.isNotEmpty() && stateCore (live, mLive) == want)
+        {
+            const auto vals = juce::StringArray::fromTokens (p.params[i], ",", "");
+            bool inv = false;
+            const int sw = pedalBypassParam (chainIndex, inv);  // interrupteur de la pédale : posé ensuite (finishOnStates)
+            bool ok = ! vals.isEmpty() && vals.size() <= host.numParams (chainIndex);
+            for (int k = 0; ok && k < vals.size(); ++k)
+            {
+                if (k == sw) continue;
+                const double v = vals[k].getDoubleValue();
+                if (std::abs (host.getParam (chainIndex, k) - v) > 1e-7) host.setParam (chainIndex, k, v);
+            }
+            for (int k = 0; ok && k < vals.size(); ++k)
+                if (k != sw) ok = std::abs (host.getParam (chainIndex, k) - vals[k].getDoubleValue()) < 1e-4;
+            if (ok) return true;
+        }
+    }
+    return applyState (chainIndex, p, i);
+}
+
+bool OctopusEngine::needsFill (int idx) const
+{
+    const auto& p = presets[(size_t) juce::jlimit (0, kPresets - 1, idx)];
+    if (! p.saved) return false;
+    if (refreshed.count (idx) == 0) return true;
+    for (int i = 0; i < p.entries.size(); ++i)
+    {
+        if (ChainChunk::typeLine (p.entries[i]).startsWith ("<JS")) continue;
+        if (! hasState (p, i)) return true;
+        if (! juce::isPositiveAndBelow (i, p.params.size()) || p.params[i].isEmpty())
+        {
+            int m = 0;
+            if (stateCore (p.states[i], m).isNotEmpty()) return true;   // potards mémorisables, pas encore lus
+        }
+    }
+    return false;
 }

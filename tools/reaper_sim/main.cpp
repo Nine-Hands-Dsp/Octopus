@@ -24,6 +24,7 @@ struct FakeFx
     const double* token = nullptr;            // != nullptr : c'est un Octopus (paramètre 0 = jeton)
     int serial = 0;                           // identité de l'instance (pour vérifier qu'elle n'est pas recréée)
     int presetIdx = -1;                       // preset affiché par REAPER (-1 = réglages modifiés)
+    bool juceXml = false;                     // v1.18.114 : état au format des plugins JUCE (XML avec <PARAM id value/>)
 };
 // presets de chaque plugin : usine (programmes) puis utilisateur (fichier .ini)
 static const juce::StringArray kFactoryPresets { "Default", "Bright", "Dark" };
@@ -42,8 +43,17 @@ static juce::StringArray gInstalled { "VST3: CHROMA (NINE HANDS | DSP)", "VST3: 
                                       "VST3: Octopus (NINE HANDS | DSP)" };
 
 static String newGuid() { return "{" + juce::Uuid().toString().toUpperCase() + "}"; }
-static FakeFx makeFx (const String& n) { FakeFx f; f.name = n; f.guid = newGuid(); f.state = "state-of-" + n.replace ("|", "/"); f.serial = gSerial++; return f; }   // "|" sert de separateur dans le chunk simule
+static FakeFx makeFx (const String& n) { FakeFx f; f.name = n; f.guid = newGuid(); f.state = "state-of-" + n.replace ("|", "/"); f.serial = gSerial++; f.juceXml = n.contains ("Pipeline") || n.contains ("Doorn"); return f; }
+static int gChunkReads = 0;               // v1.18.114 : lectures de toute la piste (lentes dans REAPER)   // "|" sert de separateur dans le chunk simule
 static FakeTrack* T (void* t) { return static_cast<FakeTrack*> (t); }
+// v1.18.114 : comme REAPER, un JS est nommé par sa description (« JS: Nine Hands Split »), pas par son fichier
+static String shownName (const String& n)
+{
+    if (! n.startsWith ("JS:")) return n;
+    const auto f = gResource.getChildFile ("Effects").getChildFile (n.fromFirstOccurrenceOf ("JS:", false, false).trim());
+    const auto d = f.loadFileAsString().upToFirstOccurrenceOf ("\n", false, false);
+    return d.startsWith ("desc:") ? "JS: " + d.fromFirstOccurrenceOf ("desc:", false, false).trim() : n;
+}
 static std::vector<FakeFx>& chainOf (void* t, int& fx) { const bool rec = (fx & 0x1000000) != 0; fx &= 0xffffff; return rec ? T (t)->rec : T (t)->fx; }
 static FakeFx* fxAt (void* t, int fx) { auto& c = chainOf (t, fx); return fx >= 0 && fx < (int) c.size() ? &c[(size_t) fx] : nullptr; }
 static void copyOut (const String& s, char* buf, int sz) { if (sz <= 0) return; auto u = s.toStdString(); std::strncpy (buf, u.c_str(), (size_t) sz - 1); buf[sz - 1] = 0; }
@@ -118,12 +128,12 @@ namespace api
 {
     int TrackFX_GetCount (void* t) { return (int) T (t)->fx.size(); }
     int TrackFX_GetRecCount (void* t) { return (int) T (t)->rec.size(); }
-    bool TrackFX_GetFXName (void* t, int fx, char* b, int sz) { auto* f = fxAt (t, fx); if (! f) return false; copyOut (f->renamed.isNotEmpty() ? f->renamed : f->name, b, sz); return true; }
+    bool TrackFX_GetFXName (void* t, int fx, char* b, int sz) { auto* f = fxAt (t, fx); if (! f) return false; copyOut (f->renamed.isNotEmpty() ? f->renamed : shownName (f->name), b, sz); return true; }
     bool TrackFX_GetNamedConfigParm (void* t, int fx, const char* p, char* b, int sz)
     {
         auto* f = fxAt (t, fx); if (! f) return false;
         const String k (p);
-        if (k == "fx_name") { copyOut (f->name, b, sz); return true; }
+        if (k == "fx_name") { copyOut (shownName (f->name), b, sz); return true; }
         if (k == "fx_ident") { copyOut ("/plugins/" + f->name.retainCharacters ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") + ".vst3", b, sz); return true; }
         if (k == "parallel") { copyOut (String (f->parallel), b, sz); return true; }
         return false;
@@ -201,7 +211,7 @@ namespace api
     void Undo_BeginBlock2 (void*) { ++gUndoOpen; }
     void Undo_EndBlock2 (void*, const char*, int) { --gUndoOpen; ++gUndoBlocks; }
     void PreventUIRefresh (int c) { gRefresh += c; }
-    bool GetTrackStateChunk (void* t, char* b, int sz, bool) { copyOut (trackChunk (*T (t)), b, sz); return true; }
+    bool GetTrackStateChunk (void* t, char* b, int sz, bool) { ++gChunkReads; copyOut (trackChunk (*T (t)), b, sz); return true; }
     bool SetTrackStateChunk (void* t, const char* str, bool)
     {
         juce::StringArray e;
@@ -274,7 +284,18 @@ namespace api
         return f && p < (int) f->params.size() ? f->params[(size_t) p] : 0.0;
     }
     // état exact d'un plugin (vst_chunk) : réglages + preset affiché
-    String chunkOf (const FakeFx& f) { String p; for (auto v : f.params) p << String (v, 9) << ","; return juce::Base64::toBase64 (f.state + "|" + p + "|" + String (f.presetIdx)); }
+    String chunkOf (const FakeFx& f)
+    {
+        String p; for (auto v : f.params) p << String (v, 9) << ",";
+        String x;
+        if (f.juceXml)                        // comme un plugin JUCE : en-tête, XML, données privées
+        {
+            x << "VC2!hdr<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<PLUG version=\"1.0." << String (f.serial % 3) << "\" model=\"" << f.state << "\">";
+            for (size_t k = 0; k < f.params.size(); ++k) x << "<PARAM id=\"p" << (int) k << "\" value=\"" << String (f.params[k] * 10.0, 6) << "\"/>";
+            x << "</PLUG>JUCEPrivateData#SIM#";
+        }
+        return juce::Base64::toBase64 (x + f.state + "|" + p + "|" + String (f.presetIdx));
+    }
 }
 
 namespace api
@@ -298,7 +319,8 @@ namespace api
             ++gStateSets;
             if (gSlowStateMs > 0) juce::Thread::sleep (gSlowStateMs);   // plugin lourd (capture NAM à recharger)
             juce::MemoryOutputStream mo; juce::Base64::convertFromBase64 (mo, String (v));
-            auto parts = juce::StringArray::fromTokens (mo.toString(), "|", "");
+            auto parts = juce::StringArray::fromTokens (mo.toString().fromLastOccurrenceOf ("#SIM#", false, false), "|", "");
+            f->state = parts[0];
             f->params.clear();
             for (auto& x : juce::StringArray::fromTokens (parts[1], ",", "")) if (x.isNotEmpty()) f->params.push_back (x.getDoubleValue());
             f->presetIdx = parts[2].getIntValue();
@@ -752,15 +774,85 @@ int main()
         eng.refreshNow(); eng.save (30);
         tr.fx[1].enabled = false; eng.refreshNow(); eng.save (31);
         tr.fx[2].params = { 0.7, 0.5, 0.5 }; eng.refreshNow(); eng.save (32);
+        tr.fx[2].state = "otherCapture"; eng.refreshNow(); eng.save (33);
         int quietOn = 0, quietOff = 0;
         eng.onQuiet = [&] (bool on) { (on ? quietOn : quietOff)++; };
         eng.load (30);
         quietOn = quietOff = 0;
         eng.load (31);                                              // 30 -> 31 : Doorn coupé, rien d'autre
         const bool silentSwitch = quietOn == 0;
-        eng.load (32);
-        check (silentSwitch && quietOn == 1 && quietOff == 1, "son baissé seulement quand un plugin est réglé ou chargé (ON / OFF seul : jamais)");
+        eng.load (32);                                              // 31 -> 32 : potards seulement (v1.18.114 : tournés, sans fondu)
+        const bool silentKnobs = quietOn == 0;
+        eng.load (33);                                              // autre capture : état complet
+        check (silentSwitch && silentKnobs && quietOn == 1 && quietOff == 1, "son baissé seulement quand un plugin reçoit un état complet ou est chargé (ON / OFF, potards : jamais)");
         eng.onQuiet = nullptr;
+        gParent = nullptr;
+    }
+
+    // ---- v1.18.114 : voies parallèles (REAPER nomme les JS par leur description) et potards tournés au lieu de recharger
+    {
+        gParent = &tr;
+        eng.setMode (OctopusEngine::presetMode);
+        tr.fx.clear(); tr.rec.clear(); tr.nchan = 2;
+        auto o = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); o.token = &token; tr.fx.push_back (o);
+        for (auto* n : { "VST3: Doorn (NINE HANDS | DSP)", "VST3: ReaEQ (Cockos)", "VST3: Pipeline (NINE HANDS | DSP)", "VST3: Holyverb (NINE HANDS | DSP)" }) tr.fx.push_back (makeFx (n));
+        tr.fx[3].state = "capA";
+        eng.refreshNow();
+        eng.split (eng.blocks()[1]);                                   // ReaEQ en voie A
+        eng.addFx ({ "VST3: Pipeline (NINE HANDS | DSP)", "" }, eng.laneEndBlock (0, 0));   // Pipeline après ReaEQ, voie A
+        eng.addFx ({ "VST3: Pipeline (NINE HANDS | DSP)", "" }, eng.laneEndBlock (0, 1));   // Pipeline en voie B
+        // l'ancien Pipeline (hors voies) est retiré : chaîne type « 1A » de l'utilisateur
+        for (size_t k = 0; k < tr.fx.size(); ++k) if (tr.fx[k].name.contains ("Pipeline") && tr.fx[k].state == "capA") { tr.fx.erase (tr.fx.begin() + (long) k); break; }
+        eng.refreshNow();
+        String js; for (auto& f : eng.chain()) if (f.original.startsWith ("JS")) js << f.original << ";";
+        check (js.contains ("JS: Nine Hands Split") && rnames (tr) == "[OCTO] Doorn < ReaEQ Pipeline |B Pipeline > Holyverb",
+               "chaîne à voies, JS nommés comme dans REAPER (" + js + ") : " + rnames (tr));
+        auto pipes = [&] { juce::Array<int> r; for (int k = 0; k < (int) tr.fx.size(); ++k) if (tr.fx[(size_t) k].name.contains ("Pipeline")) r.add (k); return r; };
+        tr.fx[(size_t) pipes()[0]].state = "capA"; tr.fx[(size_t) pipes()[0]].params = { 0.66, 0.5, 0.5 };
+        tr.fx[(size_t) pipes()[1]].state = "capB"; tr.fx[(size_t) pipes()[1]].params = { 0.4, 0.5, 0.5 };
+        eng.refreshNow(); eng.save (40);                               // « 1A »
+        // « 1B » : sans ReaEQ, autres potards (Bass 6.6 -> 5.0...) sur les deux Pipeline et sur Doorn, mêmes captures
+        for (size_t k = 0; k < tr.fx.size(); ++k) if (tr.fx[k].name.contains ("ReaEQ")) { tr.fx.erase (tr.fx.begin() + (long) k); break; }
+        tr.fx[(size_t) pipes()[0]].params = { 0.5, 0.2, 0.5 };
+        tr.fx[(size_t) pipes()[1]].params = { 0.1, 0.5, 0.9 };
+        tr.fx[1].params = { 0.5, 0.8, 0.5 };
+        eng.refreshNow(); eng.save (41);
+        // « 1C » : même chaîne que 1B, autre capture sur la voie A (état complet obligatoire)
+        tr.fx[(size_t) pipes()[0]].state = "capZ";
+        eng.refreshNow(); eng.save (42);
+        auto look = [&] { String s = rnames (tr); for (auto& f : tr.fx) if (! f.token && ! f.name.startsWith ("JS")) s << "|" << f.state << ":" << String (f.params[0], 2) << "," << String (f.params[1], 2) << "," << String (f.params[2], 2); return s; };
+        eng.load (40); const auto want40 = look();
+        eng.load (41); const auto want41 = look();
+        eng.load (40);
+        std::vector<int> serials; for (auto& f : tr.fx) serials.push_back (f.serial);
+        gStateSets = 0; gChunkReads = 0;
+        eng.load (41);
+        const bool fast41 = gStateSets == 0 && look() == want41;
+        const int reads41 = gChunkReads; const auto msg41 = eng.message();
+        gStateSets = 0; gChunkReads = 0;
+        eng.load (40);
+        bool sameInst = true; for (auto& f : tr.fx) { bool found = false; for (auto s : serials) found |= s == f.serial; sameInst &= found || f.name.contains ("ReaEQ"); }
+        check (fast41 && gStateSets == 0 && look() == want40 && sameInst && ! msg41.contains ("state") && ! eng.message().contains ("state"),
+               "1A <-> 1B (voies, une pédale en plus) : potards tournés, aucun état rechargé, mêmes exemplaires (" + msg41 + ")");
+        check (reads41 == 0 && gChunkReads <= 1, "chaîne à voies : la piste n'est plus relue en entier (" + String (reads41) + " / " + String (gChunkReads) + ")");
+        gStateSets = 0;
+        eng.load (42);
+        eng.load (41);
+        check (gStateSets >= 2 && look() == want41, "autre capture : état complet appliqué (" + String (gStateSets) + "), retour exact : " + eng.message());
+        // bibliothèque relue (redémarrage) : potards et états gardés avec les presets
+        const auto bt = eng.banksTree();
+        bool hasParams = false; for (auto pr : bt) for (auto f : pr) hasParams |= f.hasProperty ("params");
+        check (hasParams, "potards enregistrés dans la bibliothèque des presets");
+        // bibliothèque d'avant la 1.18.114 (sans potards) : le 1er passage règle par l'état complet, puis tout est mémorisé
+        auto old = bt.createCopy();
+        for (auto pr : old) for (auto f : pr) f.removeProperty ("params", nullptr);
+        eng.replacePresets (old);
+        auto settle = [&] { juce::Thread::sleep (1600); eng.tick(); };
+        eng.load (40); settle();
+        eng.load (41); settle();
+        gStateSets = 0;
+        eng.load (40); eng.load (41); eng.load (40);
+        check (gStateSets == 0 && look() == want40, "ancienne bibliothèque : après un passage sur chaque preset, plus aucun état rechargé (" + String (gStateSets) + ")");
         gParent = nullptr;
     }
 
