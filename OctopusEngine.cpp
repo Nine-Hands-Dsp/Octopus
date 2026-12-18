@@ -5,6 +5,7 @@
 OctopusEngine::OctopusEngine (ChainHost& h) : host (h)
 {
     cc.fill (-1);
+    ccCh.fill (0);
     latch.fill (false);
     ccPrev.fill (false);
     paramPrev.fill (false);
@@ -1439,6 +1440,7 @@ void OctopusEngine::swapPresets (int a, int b)
 void OctopusEngine::resetMidi()
 {
     cc.fill (-1);
+    ccCh.fill (0);
     latch.fill (false);
     learnTarget = -1;
     programChange = true;
@@ -1466,8 +1468,10 @@ void OctopusEngine::input (int t, bool on, std::array<bool, numTargets>& prev, b
     if (latch[(size_t) t] ? (on != was) : (on && ! was)) trigger (t);
 }
 
-void OctopusEngine::midiCc (int, int number, int value)
+void OctopusEngine::midiCc (int channel, int number, int value)
 {
+    // v1.18.111 : un CC ne repond que sur le canal ou il a ete appris (0 = tous les canaux : projets d'avant)
+    auto same = [&] (int t) { return cc[(size_t) t] == number && (ccCh[(size_t) t] == 0 || ccCh[(size_t) t] == channel); };
     if (learnTarget == fsE || learnTarget == fsF)          // E / F n'ont pas de CC à eux : CC de A+B / C+D (ce CC n'agit pas)
     {
         say (juce::String (learnTarget == fsE ? "E = CC of A + CC of B together" : "F = CC of C + CC of D together") + " : learn A, B, C, D", 5000.0);
@@ -1476,7 +1480,7 @@ void OctopusEngine::midiCc (int, int number, int value)
     }
     if (learnTarget == tunerToggle)                        // B+C = CC de B + CC de C : ne pas prendre le CC d'un footswitch
         for (int f = fsA; f <= fsD; ++f)
-            if (cc[(size_t) f] == number)
+            if (same (f))
             {
                 say ("CC " + juce::String (number) + " is footswitch " + juce::String::charToString ((juce::juce_wchar) ('A' + f))
                      + " : B+C already opens the tuner (CC of B + CC of C together)", 5000.0);
@@ -1485,8 +1489,9 @@ void OctopusEngine::midiCc (int, int number, int value)
             }
     if (learnTarget >= 0)
     {
-        for (auto& c : cc) if (c == number) c = -1;           // un CC ne commande qu'une chose
+        for (int t = 0; t < numTargets; ++t) if (same (t)) { cc[(size_t) t] = -1; ccCh[(size_t) t] = 0; }   // un CC (sur un canal) ne commande qu'une chose
         cc[(size_t) learnTarget] = number;
+        ccCh[(size_t) learnTarget] = channel;
         say (targetName (learnTarget) + " = CC " + juce::String (number));
         ccPrev[(size_t) learnTarget] = value >= 64;
         learnTarget = -1;
@@ -1494,7 +1499,7 @@ void OctopusEngine::midiCc (int, int number, int value)
         return;
     }
     for (int t = 0; t < numTargets; ++t)
-        if (cc[(size_t) t] == number) input (t, value >= 64, ccPrev, false);
+        if (same (t)) input (t, value >= 64, ccPrev, false);
 }
 
 void OctopusEngine::midiProgram (int, int program)
@@ -1638,9 +1643,10 @@ juce::ValueTree OctopusEngine::toTree() const
     root.setProperty ("current", cur, nullptr);
     root.setProperty ("sig", sigLoaded, nullptr);
     root.setProperty ("pc", programChange, nullptr);
-    juce::StringArray c, l;
-    for (int i = 0; i < numTargets; ++i) { c.add (juce::String (cc[(size_t) i])); l.add (latch[(size_t) i] ? "1" : "0"); }
+    juce::StringArray c, l, ch;
+    for (int i = 0; i < numTargets; ++i) { c.add (juce::String (cc[(size_t) i])); l.add (latch[(size_t) i] ? "1" : "0"); ch.add (juce::String (ccCh[(size_t) i])); }
     root.setProperty ("cc", c.joinIntoString (","), nullptr);
+    root.setProperty ("ccch", ch.joinIntoString (","), nullptr);
     root.setProperty ("latch", l.joinIntoString (","), nullptr);
     for (int f = 0; f < kKeys; ++f) root.setProperty ("stompGuids" + juce::String (f), stompGuids[f].joinIntoString (";"), nullptr);
     root.setProperty ("folded", folded.joinIntoString (";"), nullptr);
@@ -1682,20 +1688,22 @@ void OctopusEngine::fromTree (const juce::ValueTree& root)
     programChange = (bool) root.getProperty ("pc", true);
     auto c = juce::StringArray::fromTokens (root["cc"].toString(), ",", "");
     auto l = juce::StringArray::fromTokens (root["latch"].toString(), ",", "");
+    auto chs = juce::StringArray::fromTokens (root["ccch"].toString(), ",", "");
     for (int i = 0; i < numTargets; ++i)
     {
         cc[(size_t) i] = i < c.size() && c[i].isNotEmpty() ? c[i].getIntValue() : -1;
+        ccCh[(size_t) i] = i < chs.size() && chs[i].isNotEmpty() ? juce::jlimit (0, 16, chs[i].getIntValue()) : 0;
         latch[(size_t) i] = i < l.size() && l[i] == "1";
     }
     // v1.7.0 : un CC appris sur E / F a pu être pris à A (ou C) : il lui est rendu, E / F n'ont plus de CC à eux
     for (int t : { (int) fsE, (int) fsF })
     {
         const int owner = t == fsE ? fsA : fsC;
-        if (cc[(size_t) t] >= 0 && cc[(size_t) owner] < 0) cc[(size_t) owner] = cc[(size_t) t];
-        cc[(size_t) t] = -1;
+        if (cc[(size_t) t] >= 0 && cc[(size_t) owner] < 0) { cc[(size_t) owner] = cc[(size_t) t]; ccCh[(size_t) owner] = ccCh[(size_t) t]; }
+        cc[(size_t) t] = -1; ccCh[(size_t) t] = 0;
     }
     // idem pour l'accordeur appris en faisant B+C : son CC avait été pris à B
-    if (cc[(size_t) tunerToggle] >= 0 && cc[(size_t) fsB] < 0) { cc[(size_t) fsB] = cc[(size_t) tunerToggle]; cc[(size_t) tunerToggle] = -1; }
+    if (cc[(size_t) tunerToggle] >= 0 && cc[(size_t) fsB] < 0) { cc[(size_t) fsB] = cc[(size_t) tunerToggle]; ccCh[(size_t) fsB] = ccCh[(size_t) tunerToggle]; cc[(size_t) tunerToggle] = -1; ccCh[(size_t) tunerToggle] = 0; }
     for (int f = 0; f < kKeys; ++f)
         stompGuids[f] = juce::StringArray::fromTokens (root["stompGuids" + juce::String (f)].toString(), ";", "");
     for (auto& s : stompGuids) s.removeEmptyStrings();
