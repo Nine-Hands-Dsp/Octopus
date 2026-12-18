@@ -1,7 +1,7 @@
 # Octopus — changelog
 
 ## 1.18.111 (18 déc. 2026)
-- Demande : « applique toutes tes recommandations » (comparatif GitHub / NAS du 18 déc.).
+- Fusion des versions GitHub et NAS.
 - MIDI : un CC appris ne répond plus que sur le canal MIDI où il a été appris (avant : le même numéro de CC sur n'importe quel canal déclenchait la commande). Les assignations des projets enregistrés avant gardent « tous les canaux ».
 - Tests de compilation (simulateur REAPER) mis à jour au comportement des presets depuis la 1.18.108 : un plugin déjà chargé mais réglé autrement est gardé et reçoit son réglage (il n'est plus rechargé) ; le test du plugin désinstallé retire maintenant ce plugin de la piste. Les deux tests échouaient depuis le retour de la version du NAS et bloquaient la publication.
 
