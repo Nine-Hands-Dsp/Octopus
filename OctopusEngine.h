@@ -232,6 +232,7 @@ private:
     juce::StringArray folded;                            // groupes repliés (guid du Split)
     static std::vector<Group> parseGroups (const juce::Array<FxInfo>& chain, juce::Array<int>& roles);
     bool installRouting();
+    bool routingChecked = false;
     int  addRouting (int role, int at);
     int  indexOfGuid (const juce::String& guid) const;
     void moveBefore (const juce::String& moving, const juce::String& target);   // place 'moving' juste devant 'target'
@@ -301,7 +302,7 @@ private:
     juce::String readParams (int chainIndex, const juce::String& state);
     std::set<int> refreshed;                                               // v1.18.114 : presets dont l'état a été relu cette session
     juce::StringArray loadRetuned;                                         // plugins réglés par leur état complet (ligne d'état)
-    bool needsFill (int idx) const;
+    bool needsFill (int idx);
     bool crossBetter (const juce::StringArray& now, int nowSelf, const Preset* nowPreset, const Preset& p);   // v1.18.116
     // v1.18.116 : type et réglages de chaque bloc enregistré calculés une seule fois (Ampire : ~240 Ko de texte à
     // découper à chaque comparaison, ~70 ms rien que pour apparier 1A et 1B). La copie gardée (juce::String partagé)
@@ -317,7 +318,8 @@ private:
     // v1.18.115 : cœur d'état connu de chaque plugin de la piste (par identifiant) : plus besoin de relire son état
     // (Ampire : ~180 Ko) avant de tourner ses potards. Oublié dès que sa fenêtre s'ouvre ou qu'un preset du plugin est chargé.
     std::map<juce::String, juce::String> knownCore;
-    std::map<juce::int64, juce::String> coreCache;                         // cœurs des états des presets (décodés une fois)
+    struct CoreEntry { juce::String keep, core; int params = 0; };
+    std::unordered_map<const void*, CoreEntry> coreCache;                  // cœurs des états des presets (décodés une fois)
     juce::String coreOf (const juce::String& state, int& numParams);
     // v1.18.115 : détail du temps d'un changement de preset (ligne d'état)
     enum { pfRead, pfKnobs, pfState, pfRemove, pfInsert, pfMove, pfRefresh, pfOnOff, pfFade, pfCapture, pfCount };
