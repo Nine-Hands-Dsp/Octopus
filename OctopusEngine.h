@@ -1,5 +1,6 @@
 #pragma once
 #include <set>
+#include <unordered_map>
 #include <map>
 #include <juce_data_structures/juce_data_structures.h>
 #include "ChainHost.h"
@@ -301,6 +302,18 @@ private:
     std::set<int> refreshed;                                               // v1.18.114 : presets dont l'état a été relu cette session
     juce::StringArray loadRetuned;                                         // plugins réglés par leur état complet (ligne d'état)
     bool needsFill (int idx) const;
+    bool crossBetter (const juce::StringArray& now, int nowSelf, const Preset* nowPreset, const Preset& p);   // v1.18.116
+    // v1.18.116 : type et réglages de chaque bloc enregistré calculés une seule fois (Ampire : ~240 Ko de texte à
+    // découper à chaque comparaison, ~70 ms rien que pour apparier 1A et 1B). La copie gardée (juce::String partagé)
+    // garantit que l'adresse ne désigne qu'un seul contenu tant qu'elle est dans le cache.
+    struct Memo { juce::String keep, type, set; bool byp = false, off = false; };
+    std::unordered_map<const void*, Memo> memo;
+    size_t memoBytes = 0;
+    Memo memoOf (const juce::String& entry);                               // copie (chaînes partagées) : sûr même si le cache est vidé
+    juce::String typeOf (const juce::String& e) { return memoOf (e).type; }
+    juce::String setOf (const juce::String& e)  { return memoOf (e).set; }
+    bool bypOf (const juce::String& e) { return memoOf (e).byp; }
+    bool offOf (const juce::String& e) { return memoOf (e).off; }
     // v1.18.115 : cœur d'état connu de chaque plugin de la piste (par identifiant) : plus besoin de relire son état
     // (Ampire : ~180 Ko) avant de tourner ses potards. Oublié dès que sa fenêtre s'ouvre ou qu'un preset du plugin est chargé.
     std::map<juce::String, juce::String> knownCore;

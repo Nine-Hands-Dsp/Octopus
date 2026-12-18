@@ -1,5 +1,11 @@
 # Octopus — changelog
 
+## 1.18.116 (19 déc. 2026)
+- Changement de preset : le type, les réglages et l'état ON / OFF de chaque bloc enregistré sont calculés une seule fois puis gardés. Avant, Octopus redécoupait à chaque comparaison le texte des gros plugins (Ampire : ~240 Ko), environ 70 ms rien que pour apparier les blocs de 1A et 1B, plusieurs fois par changement.
+- Même plugin en plusieurs exemplaires (ex. un Ampire par voie) : Octopus prend d'abord l'exemplaire qui a déjà la bonne capture / IR et le déplace (d'une voie à l'autre si besoin), puis tourne seulement ses potards. Avant, chaque voie gardait son exemplaire et recevait l'autre capture (réglage complet, fondu de sortie). Vaut aussi pour deux presets de chaîne identique.
+- Ligne d'état : « octo » = temps passé dans Octopus lui-même (comparaisons), en plus des autres étapes.
+- Tests du simulateur REAPER : captures échangées entre les voies (chaînes différentes et chaîne identique) sans aucun réglage complet.
+
 ## 1.18.115 (19 déc. 2026)
 - Changement de preset plus rapide : Octopus retient la capture / l'IR / le mode de chaque plugin de la piste et ne relit plus son état (Ampire : environ 180 Ko) avant de tourner ses potards. Dès que la fenêtre du plugin est ouverte ou qu'un preset du plugin est chargé, l'état est relu au prochain changement (on a pu y changer de capture).
 - États des presets décodés une seule fois (plus à chaque changement).

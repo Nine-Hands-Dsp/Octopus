@@ -1145,12 +1145,13 @@ bool OctopusEngine::load (int idx)
     const bool trusted = cur != idx && trustCurrent();
     if (trusted) { now = presets[(size_t) cur].entries; nowSelf = juce::jlimit (0, now.size(), presets[(size_t) cur].selfPos); }
     else { Prof pf (prof[pfCapture]); if (! host.capture (now, nowSelf, err)) { say ("Load failed : " + err, 4000.0); return false; } }
-    auto onOf = [] (const Preset& q, int i) { return q.onStates.size() == q.entries.size() ? q.onStates[i] == "1" : ! ChainChunk::bypassed (q.entries[i]); };
+    auto onOf = [this] (const Preset& q, int i) { return q.onStates.size() == q.entries.size() ? q.onStates[i] == "1" : ! bypOf (q.entries[i]); };
 
     bool sameShape = now.size() == p.entries.size() && nowSelf == target;
     for (int i = 0; sameShape && i < now.size(); ++i)
-        sameShape = ChainChunk::typeLine (now[i]) == ChainChunk::typeLine (p.entries[i]);
+        sameShape = typeOf (now[i]) == typeOf (p.entries[i]);
 
+    if (sameShape && crossBetter (now, nowSelf, trusted ? &presets[(size_t) cur] : nullptr, p)) sameShape = false;   // v1.18.116
     host.beginUndo();
     if (sameShape)
     {
@@ -1162,15 +1163,15 @@ bool OctopusEngine::load (int idx)
         {
             const int ci = chainIdx (i);
             if (! usesPedalBypass (ci)) continue;
-            const bool on = p.onStates.size() == p.entries.size() ? p.onStates[i] == "1" : ! ChainChunk::bypassed (p.entries[i]);
-            if (ChainChunk::settings (now[i]) == ChainChunk::settings (p.entries[i])) continue;   // déjà identique : rien à relire
+            const bool on = p.onStates.size() == p.entries.size() ? p.onStates[i] == "1" : ! bypOf (p.entries[i]);
+            if (setOf (now[i]) == setOf (p.entries[i])) continue;   // déjà identique : rien à relire
             setOn (ci, on);
             anyPedal = true;
         }
         if (anyPedal) { int s2 = 0; juce::StringArray again; if (host.capture (again, s2, err) && again.size() == now.size()) now = again; }
         for (int i = 0; i < now.size(); ++i)
         {
-            if (ChainChunk::settings (now[i]) != ChainChunk::settings (p.entries[i]))
+            if (setOf (now[i]) != setOf (p.entries[i]))
             {
                 // v1.18.107 : Split / Path / Merge : curseurs réglés directement (pas de rechargement de la piste)
                 const auto vp = ChainChunk::jsSliders (p.entries[i]);
@@ -1181,15 +1182,15 @@ bool OctopusEngine::load (int idx)
                 if (! done && roleAt (chainIdx (i)) == Routing::none && reserveFind (p, i, true) < 0 && ! preferSwap (p, i) && retune (chainIdx (i), p, i)) done = true;
                 if (! done) { reload.add (i); continue; }
             }
-            const bool on = ! ChainChunk::bypassed (p.entries[i]), off = ChainChunk::offline (p.entries[i]);
-            if (ChainChunk::bypassed (now[i]) == on) host.setEnabled (chainIdx (i), on);
-            if (ChainChunk::offline (now[i]) != off) host.setOffline (chainIdx (i), off);
+            const bool on = ! bypOf (p.entries[i]), off = offOf (p.entries[i]);
+            if (bypOf (now[i]) == on) host.setEnabled (chainIdx (i), on);
+            if (offOf (now[i]) != off) host.setOffline (chainIdx (i), off);
         }
         for (int k = reload.size(); --k >= 0;)                   // v1.18.112 : en réserve plutôt que détruit
         {
             const int r = reload[k];
             const bool known = trusted && hasState (presets[(size_t) cur], r);
-            parkOrRemove (chainIdx (r), ChainChunk::typeLine (now[r]), known ? presets[(size_t) cur].states[r] : juce::String());
+            parkOrRemove (chainIdx (r), typeOf (now[r]), known ? presets[(size_t) cur].states[r] : juce::String());
         }
     }
     else
@@ -1203,18 +1204,18 @@ bool OctopusEngine::load (int idx)
         auto pair = [&] (int i, int j) { keepOf[(size_t) i] = j; keptBy[(size_t) j] = i; };
         for (int i = 0; i < presN; ++i)
             for (int j = 0; j < nowN; ++j)
-                if (keptBy[(size_t) j] < 0 && ChainChunk::typeLine (now[j]) == ChainChunk::typeLine (p.entries[i])
-                    && ChainChunk::settings (now[j]) == ChainChunk::settings (p.entries[i])) { pair (i, j); break; }
+                if (keptBy[(size_t) j] < 0 && typeOf (now[j]) == typeOf (p.entries[i])
+                    && setOf (now[j]) == setOf (p.entries[i])) { pair (i, j); break; }
         // blocs au bypass de la pédale : l'interrupteur fait partie de l'état ; on le règle sur celui du preset, puis on compare
         if (trusted)                                             // sans relire la piste : même réglage à l'interrupteur près
         {
             const auto& a = presets[(size_t) cur];
             for (int i = 0; i < presN; ++i)
                 for (int j = 0; keepOf[(size_t) i] < 0 && ! hasState (p, i) && j < nowN; ++j)    // avec l'état connu : réglage exact plus bas
-                    if (keptBy[(size_t) j] < 0 && ChainChunk::typeLine (now[j]) == ChainChunk::typeLine (p.entries[i])
+                    if (keptBy[(size_t) j] < 0 && typeOf (now[j]) == typeOf (p.entries[i])
                         && onOf (a, j) != onOf (p, i)
                         && roleAt (nowChain (j)) == Routing::none && usesPedalBypass (nowChain (j))
-                        && onlySwitchDiffers (ChainChunk::settings (now[j]), ChainChunk::settings (p.entries[i]))) pair (i, j);
+                        && onlySwitchDiffers (setOf (now[j]), setOf (p.entries[i]))) pair (i, j);
         }
         else
         {
@@ -1224,10 +1225,10 @@ bool OctopusEngine::load (int idx)
                 if (keepOf[(size_t) i] >= 0) continue;
                 for (int j = 0; j < nowN; ++j)
                 {
-                    if (keptBy[(size_t) j] >= 0 || ChainChunk::typeLine (now[j]) != ChainChunk::typeLine (p.entries[i])) continue;
+                    if (keptBy[(size_t) j] >= 0 || typeOf (now[j]) != typeOf (p.entries[i])) continue;
                     bool taken = false; for (auto& c : cand) taken |= c.second == j;
                     if (taken || ! usesPedalBypass (nowChain (j))) continue;
-                    const bool on = p.onStates.size() == presN ? p.onStates[i] == "1" : ! ChainChunk::bypassed (p.entries[i]);
+                    const bool on = p.onStates.size() == presN ? p.onStates[i] == "1" : ! bypOf (p.entries[i]);
                     setOn (nowChain (j), on);
                     cand.push_back ({ i, j });
                     break;
@@ -1240,27 +1241,41 @@ bool OctopusEngine::load (int idx)
                 {
                     now = again;
                     for (auto& [i, j] : cand)
-                        if (ChainChunk::settings (now[j]) == ChainChunk::settings (p.entries[i])) pair (i, j);
+                        if (setOf (now[j]) == setOf (p.entries[i])) pair (i, j);
                 }
             }
         }
         // v1.18.108 : même plugin autrement réglé -> gardé et réglé (état du preset) ; Split / Path / Merge -> curseurs
         std::vector<char> retune ((size_t) presN, 0);           // 1 = état du plugin, 2 = curseurs JS
-        for (int i = 0; i < presN; ++i)
+        // v1.18.116 : d'abord l'exemplaire qui a déjà la bonne capture / IR (seuls ses potards changent, il est juste
+        // déplacé, par ex. d'une voie à l'autre), ensuite n'importe quel exemplaire du même plugin (réglage complet)
+        auto nowCore = [&] (int j) -> juce::String
         {
-            if (keepOf[(size_t) i] >= 0) continue;
-            FxInfo look; look.original = look.name = ChainChunk::displayName (p.entries[i]);
-            const bool routing = Routing::roleOf (look) != Routing::none;
-            if (! routing && ! hasState (p, i)) continue;
-            if (! routing && (reserveFind (p, i, true) >= 0 || preferSwap (p, i))) continue;   // v1.18.112 : réserve (voir preferSwap)
-            for (int j = 0; j < nowN; ++j)
+            const int c = nowChain (j);
+            if (juce::isPositiveAndBelow (c, fx.size())) { auto it = knownCore.find (fx.getReference (c).guid); if (it != knownCore.end()) return it->second; }
+            int m = 0;
+            return trusted && hasState (presets[(size_t) cur], j) ? coreOf (presets[(size_t) cur].states[j], m) : juce::String();
+        };
+        for (int pass = 0; pass < 2; ++pass)
+            for (int i = 0; i < presN; ++i)
             {
-                if (keptBy[(size_t) j] >= 0 || ChainChunk::typeLine (now[j]) != ChainChunk::typeLine (p.entries[i])) continue;
-                if (routing && ! ChainChunk::sameJsExceptSliders (now[j], p.entries[i])) continue;
-                pair (i, j); retune[(size_t) i] = routing ? 2 : 1;
-                break;
+                if (keepOf[(size_t) i] >= 0) continue;
+                FxInfo look; look.original = look.name = ChainChunk::displayName (p.entries[i]);
+                const bool routing = Routing::roleOf (look) != Routing::none;
+                if (! routing && ! hasState (p, i)) continue;
+                if (! routing && (reserveFind (p, i, true) >= 0 || preferSwap (p, i))) continue;   // v1.18.112 : réserve (voir preferSwap)
+                int m = 0;
+                const auto want = routing || pass > 0 ? juce::String() : coreOf (p.states[i], m);
+                if (pass == 0 && ! routing && want.isEmpty()) continue;
+                for (int j = 0; j < nowN; ++j)
+                {
+                    if (keptBy[(size_t) j] >= 0 || typeOf (now[j]) != typeOf (p.entries[i])) continue;
+                    if (routing && ! ChainChunk::sameJsExceptSliders (now[j], p.entries[i])) continue;
+                    if (pass == 0 && ! routing && nowCore (j) != want) continue;
+                    pair (i, j); retune[(size_t) i] = routing ? 2 : 1;
+                    break;
+                }
             }
-        }
         // retire ce qui ne sert plus (de la fin vers le début : les indices du début ne bougent pas)
         std::vector<int> order;                                  // contenu de la chaîne : -1 = Octopus, sinon effet du preset
         for (int c = nowN; c >= 0; --c)
@@ -1270,7 +1285,7 @@ bool OctopusEngine::load (int idx)
             if (keptBy[(size_t) j] < 0)                          // v1.18.112 : en réserve plutôt que détruit
             {
                 const bool known = trusted && hasState (presets[(size_t) cur], j);
-                parkOrRemove (nowChain (j), ChainChunk::typeLine (now[j]), known ? presets[(size_t) cur].states[j] : juce::String());
+                parkOrRemove (nowChain (j), typeOf (now[j]), known ? presets[(size_t) cur].states[j] : juce::String());
             }
         }
         for (int c = 0; c <= nowN; ++c)
@@ -1319,12 +1334,12 @@ bool OctopusEngine::load (int idx)
                 for (int s = 0; s < vp.size(); ++s)
                     if (vp[s] != "-" && ! host.setParamReal (k, s, vp[s].getDoubleValue())) host.setParam (k, s, vp[s].getDoubleValue() >= 0.5 ? 1.0 : 0.0);
             }
-            const bool on = ! ChainChunk::bypassed (p.entries[i]), off = ChainChunk::offline (p.entries[i]);
+            const bool on = ! bypOf (p.entries[i]), off = offOf (p.entries[i]);
             if (juce::isPositiveAndBelow (k, fx.size()) && roleAt (k) == Routing::none && usesPedalBypass (k)) setOn (k, onOf (p, i));
             else if (trusted || retune[(size_t) i] != 0) { if (! juce::isPositiveAndBelow (k, fx.size()) || fx.getReference (k).enabled != on) host.setEnabled (k, on); }
-            else if (ChainChunk::bypassed (now[j]) == on) host.setEnabled (k, on);
+            else if (bypOf (now[j]) == on) host.setEnabled (k, on);
             if (trusted || retune[(size_t) i] != 0) { if (! juce::isPositiveAndBelow (k, fx.size()) || fx.getReference (k).offline != off) host.setOffline (k, off); }
-            else if (ChainChunk::offline (now[j]) != off) host.setOffline (k, off);
+            else if (offOf (now[j]) != off) host.setOffline (k, off);
         }
         for (int i = 0; i < presN; ++i) if (keepOf[(size_t) i] < 0) reload.add (i);
     }
@@ -1379,7 +1394,9 @@ bool OctopusEngine::load (int idx)
         // v1.18.115 : détail des étapes de plus de 2 ms
         static const char* pfName[] = { "read", "knobs", "state", "remove", "load", "move", "scan", "on/off", "fade", "track" };
         juce::StringArray dt;
-        for (int k = 0; k < pfCount; ++k) if (prof[k] >= 2.0) dt.add (juce::String (pfName[k]) + " " + juce::String ((int) std::lround (prof[k])));
+        double sum = 0.0;
+        for (int k = 0; k < pfCount; ++k) { if (k != pfRefresh && k != pfFade) sum += prof[k]; if (prof[k] >= 2.0) dt.add (juce::String (pfName[k]) + " " + juce::String ((int) std::lround (prof[k]))); }
+        if (ms - sum - prof[pfRefresh] >= 2.0) dt.add ("octo " + juce::String ((int) std::lround (ms - sum - prof[pfRefresh])));
         say (label (idx) + "  " + displayName (idx) + "   " + juce::String (ms) + " ms"
              + (dt.isEmpty() ? juce::String() : "  [" + dt.joinIntoString (" · ") + "]")
              + (rl.isEmpty() ? juce::String() : "  (reloaded : " + rl.joinIntoString (", ") + ")")
@@ -1408,18 +1425,19 @@ bool OctopusEngine::fastSwitch (int idx, juce::Array<int>& reload)
     const int n = p.entries.size();
     if (! a.saved || ! p.saved || a.entries.size() != n || a.selfPos != p.selfPos) return false;
     for (int i = 0; i < n; ++i)
-        if (ChainChunk::typeLine (a.entries[i]) != ChainChunk::typeLine (p.entries[i])) return false;
+        if (typeOf (a.entries[i]) != typeOf (p.entries[i])) return false;
     refreshNow();
     const int target = juce::jlimit (0, n, p.selfPos);
     auto ci = [target] (int i) { return i < target ? i : i + 1; };
     if (fx.size() != n + 1 || ! fx.getReference (target).isSelf) return false;
     for (int i = 0; i < n; ++i)                                  // la piste a toujours la chaîne du preset en cours
         if (! fxMatches (fx.getReference (ci (i)), a.entries[i])) return false;
-    auto onOf = [] (const Preset& q, int i) { return q.onStates.size() == q.entries.size() ? q.onStates[i] == "1" : ! ChainChunk::bypassed (q.entries[i]); };
+    if (crossBetter (a.entries, a.selfPos, &a, p)) return false;   // v1.18.116 : captures à échanger -> chemin général
+    auto onOf = [this] (const Preset& q, int i) { return q.onStates.size() == q.entries.size() ? q.onStates[i] == "1" : ! bypOf (q.entries[i]); };
     juce::Array<int> keep, sliders;
     for (int i = 0; i < n; ++i)
     {
-        const auto sa = ChainChunk::settings (a.entries[i]), sp = ChainChunk::settings (p.entries[i]);
+        const auto sa = setOf (a.entries[i]), sp = setOf (p.entries[i]);
         if (sa == sp) keep.add (i);
         else if (roleAt (ci (i)) == Routing::none && usesPedalBypass (ci (i)) && onOf (a, i) != onOf (p, i) && onlySwitchDiffers (sa, sp)) keep.add (i);
         // v1.18.107 : Split / Path / Merge (JS d'Octopus) qui ne diffèrent que par leurs curseurs (mute, niveau, pan...) :
@@ -1447,11 +1465,11 @@ bool OctopusEngine::fastSwitch (int idx, juce::Array<int>& reload)
     for (auto i : keep)
     {
         const int c = ci (i);
-        const bool off = ChainChunk::offline (p.entries[i]);
+        const bool off = offOf (p.entries[i]);
         if (roleAt (c) == Routing::none && usesPedalBypass (c)) setOn (c, onOf (p, i));      // interrupteur de la pédale (rapide)
         else
         {
-            const bool on = ! ChainChunk::bypassed (p.entries[i]);                              // bypass de REAPER
+            const bool on = ! bypOf (p.entries[i]);                              // bypass de REAPER
             if (fx.getReference (c).enabled != on) host.setEnabled (c, on);
         }
         if (fx.getReference (c).offline != off) host.setOffline (c, off);
@@ -1903,7 +1921,7 @@ void OctopusEngine::finishOnStates (const Preset& p)
     {
         const int c = i < self ? i : i + 1;
         if (roleAt (c) != Routing::none) continue;
-        const bool on = p.onStates.size() == n ? p.onStates[i] == "1" : ! ChainChunk::bypassed (p.entries[i]);
+        const bool on = p.onStates.size() == n ? p.onStates[i] == "1" : ! bypOf (p.entries[i]);
         // v1.18.112 : seulement ce qui n'est pas déjà dans le bon état (aucun appel à REAPER ni au plugin sinon)
         bool inv = false;
         const int sp = pedalBypassParam (c, inv);
@@ -2124,6 +2142,44 @@ bool OctopusEngine::needsFill (int idx) const
             int m = 0;
             if (stateCore (p.states[i], m).isNotEmpty()) return true;   // potards mémorisables, pas encore lus
         }
+    }
+    return false;
+}
+
+
+OctopusEngine::Memo OctopusEngine::memoOf (const juce::String& entry)
+{
+    const void* k = entry.getCharPointer().getAddress();
+    auto it = memo.find (k);
+    if (it != memo.end() && it->second.keep.length() == entry.length()) return it->second;
+    if (memoBytes > (32u << 20) || memo.size() > 4096) { memo.clear(); memoBytes = 0; }
+    memoBytes += (size_t) entry.length();
+    auto& m = memo[k];
+    m = { entry, ChainChunk::typeLine (entry), ChainChunk::settings (entry), ChainChunk::bypassed (entry), ChainChunk::offline (entry) };
+    return m;
+}
+
+
+// v1.18.116 : même suite de plugins, mais un bloc devrait recevoir une autre capture / IR alors qu'un autre exemplaire du
+// même plugin l'a déjà : mieux vaut déplacer les exemplaires (chemin général) que régler chacun à sa place.
+bool OctopusEngine::crossBetter (const juce::StringArray& now, int nowSelf, const Preset* nowPreset, const Preset& p)
+{
+    auto coreAt = [&] (int j) -> juce::String
+    {
+        const int c = j < nowSelf ? j : j + 1;
+        if (juce::isPositiveAndBelow (c, fx.size())) { auto it = knownCore.find (fx.getReference (c).guid); if (it != knownCore.end()) return it->second; }
+        int m = 0;
+        return nowPreset != nullptr && hasState (*nowPreset, j) ? coreOf (nowPreset->states[j], m) : juce::String();
+    };
+    for (int i = 0; i < p.entries.size() && i < now.size(); ++i)
+    {
+        if (! hasState (p, i) || setOf (now[i]) == setOf (p.entries[i])) continue;
+        int m = 0;
+        const auto want = coreOf (p.states[i], m);
+        if (want.isEmpty()) continue;
+        if (typeOf (now[i]) == typeOf (p.entries[i]) && coreAt (i) == want) continue;   // potards seulement, sur place
+        for (int j = 0; j < now.size(); ++j)
+            if (j != i && typeOf (now[j]) == typeOf (p.entries[i]) && coreAt (j) == want) return true;
     }
     return false;
 }
