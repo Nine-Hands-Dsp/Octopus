@@ -411,7 +411,8 @@ int main()
     eng.load (0);
     check (names (tr) == "CHROMA > [OCTO] > Doorn(off) > Holyverb", "rappel 1A : " + names (tr));
     check (std::abs (tr.fx[3].params[0] - 0.5) < 1e-6, "réglage de Holyverb rendu (0.5)");
-    check (tr.fx[3].serial != holySerialB && tr.fx[0].serial == chromaSerial && tr.fx[2].serial != 0, "seul Holyverb (réglage différent) est rechargé ; CHROMA intact");
+    // depuis 1.18.108 : un plugin deja charge mais regle autrement est garde et recoit l'etat du preset (pas de rechargement)
+    check (tr.fx[3].serial == holySerialB && tr.fx[0].serial == chromaSerial && tr.fx[2].serial != 0, "Holyverb remis a son reglage sans rechargement ; CHROMA intact");
     check (tr.fx[1].serial == octoSerial && tr.fx[1].renamed == "Mon pedalier", "Octopus jamais recréé ni déplacé");
     check (gTracks.size() == 2 && gRefresh == 0 && gUndoOpen == 0, "piste temporaire supprimée, rafraîchissement et annulation équilibrés");
 
@@ -447,7 +448,7 @@ int main()
 
     // preset contenant un plugin désinstallé
     gInstalled.removeString ("VST3: Doorn (NINE HANDS | DSP)");
-    eng.remove (eng.blocks()[0]);                               // structure différente -> rechargement complet
+    eng.remove (eng.blocks()[1]);                               // Doorn retiré de la piste : le preset doit le recharger (1.18.108 garde les plugins déjà présents)
     eng.load (1);
     check (names (tr) == "CHROMA > [OCTO] > Holyverb" && eng.message().contains ("Doorn"), "plugin manquant : les autres à leur place, message : " + eng.message());
     gInstalled.add ("VST3: Doorn (NINE HANDS | DSP)");
