@@ -106,10 +106,10 @@ namespace FxCat
         if (has ({ "chorus", "flang", "phase", "phaser", "vibrato", "tremolo", "rotary", "leslie", "small tone",
                   "wack", "pipeline", "vibe", "ensemble", "modul", "doubler" }) || word ({ "trem", "uni" }))  return mod;
         if (has ({ "drive", "distort", "fuzz", "screamer", "doorn", "peachy", "darkbass", "thorn", "saturat", "crush", "pickle",
-                  "klon", "muff", "boost", "tube", "overdrive", "exciter", "tolana" }) || word ({ "od", "rat", "dist", "sat" })) return drive;
-        if (has ({ "compress", "gate", "limit", "expander", "transient", "dynamic", "reacomp", "squeez", "sustain", "grinder", "lmix" })
+                  "klon", "muff", "boost", "tube", "overdrive", "exciter", "tolana", "patina" }) || word ({ "od", "rat", "dist", "sat" })) return drive;
+        if (has ({ "compress", "gate", "limit", "expander", "transient", "dynamic", "reacomp", "squeez", "sustain", "grinder", "lmix", "hush", "denois" })
             || word ({ "comp", "ngate", "509" }))                                                                   return dynamics;
-        if (has ({ "equaliz", "reaeq", "graphic", "parametric", "tone stack", "qmix", "mastermix" }) || word ({ "eq" }))          return eq;
+        if (has ({ "equaliz", "reaeq", "graphic", "parametric", "tone stack", "qmix", "mastermix", "breath" }) || word ({ "eq" }))          return eq;
         if (has ({ "volume", "utility", "meter", "analy", "scope", "stereo", "width", "routing", "spectr",
                   "gain", "pan", "polarity", "loudness", "loudmix", "mixer", "channel" }))                               return utility;
         return other;
@@ -118,7 +118,7 @@ namespace FxCat
     // icônes propres à un plugin (sinon celle de sa famille)
     // v1.18.96 : une icône pour chaque plugin NINE HANDS | DSP qui avait la prise « effet inconnu »
     enum Icon { iconFamily = 0, iconTube, iconBassHead, iconLunchbox, iconRiser, iconGear, iconCave, iconCeiling, iconVu,
-                iconDisc, iconFader, iconEqCurve, iconTurntable, iconHourglass, iconCassette };
+                iconDisc, iconFader, iconEqCurve, iconTurntable, iconHourglass, iconCassette, iconAir, iconHush, iconGrain };
     inline int iconOf (const juce::String& fullName)
     {
         const auto n = shortName (fullName).toLowerCase();
@@ -126,7 +126,8 @@ namespace FxCat
             { "anode", iconTube }, { "darkbass", iconBassHead }, { "509", iconLunchbox }, { "backdraft", iconRiser },
             { "grinder", iconGear }, { "lascaux", iconCave }, { "lmix", iconCeiling }, { "loudmix", iconVu },
             { "mastermix", iconDisc }, { "premix", iconFader }, { "qmix", iconEqCurve }, { "spindeck", iconTurntable },
-            { "timeless", iconHourglass }, { "tolana", iconCassette }, { "audiotape", iconCassette } };
+            { "timeless", iconHourglass }, { "tolana", iconCassette }, { "audiotape", iconCassette },
+            { "breath", iconAir }, { "hush", iconHush }, { "patina", iconGrain } };
         for (auto& x : k) if (n.contains (x.first)) return x.second;
         return iconFamily;
     }
@@ -251,6 +252,27 @@ namespace FxCat
                     p.startNewSubPath (P (10.1f, 10.3f)); p.lineTo (P (13.9f, 10.3f));
                     p.startNewSubPath (P (6.5f, 19.0f)); p.lineTo (P (7.8f, 15.6f)); p.lineTo (P (16.2f, 15.6f)); p.lineTo (P (17.5f, 19.0f));
                     g.strokePath (p, st);
+                    return;
+                case iconAir:           // Breath : souffle d'air (trois courants qui s'enroulent)
+                    p.startNewSubPath (P (2.5f, 8.0f));  p.lineTo (P (15.0f, 8.0f));  p.cubicTo (P (19.5f, 8.0f), P (19.5f, 3.0f), P (16.0f, 3.5f));
+                    p.startNewSubPath (P (2.5f, 12.5f)); p.lineTo (P (19.0f, 12.5f)); p.cubicTo (P (23.0f, 12.5f), P (23.0f, 18.0f), P (19.0f, 17.5f));
+                    p.startNewSubPath (P (5.5f, 17.0f)); p.lineTo (P (12.0f, 17.0f)); p.cubicTo (P (15.5f, 17.0f), P (15.5f, 21.5f), P (12.5f, 21.0f));
+                    g.strokePath (p, st);
+                    return;
+                case iconHush:          // Hush : le souffle (dents serrées) s'aplatit en ligne calme
+                    p.startNewSubPath (P (2.5f, 12.0f));
+                    for (int i = 0; i < 6; ++i) { const float x = 4.0f + 2.0f * (float) i; p.lineTo (P (x, i % 2 == 0 ? 4.5f + 1.2f * (float) i : 19.5f - 1.2f * (float) i)); }
+                    p.lineTo (P (15.5f, 12.0f)); p.lineTo (P (21.5f, 12.0f));
+                    g.strokePath (p, st);
+                    dot (21.5f, 12.0f, 2.4f);
+                    return;
+                case iconGrain:         // Patina : photo vieillie (cadre arrondi, grain, rayure)
+                    g.drawRoundedRectangle (R (3.0f, 3.0f, 18.0f, 18.0f), 3.0f * k, stroke);
+                    for (auto& d : { std::pair<float, float> { 7.5f, 8.0f }, { 12.0f, 6.5f }, { 16.5f, 9.0f }, { 9.0f, 12.5f },
+                                     { 14.5f, 13.5f }, { 7.0f, 16.5f }, { 11.5f, 17.0f }, { 16.5f, 17.0f } })
+                        dot (d.first, d.second, 1.9f);
+                    p.startNewSubPath (P (17.5f, 4.5f)); p.lineTo (P (13.0f, 11.0f));
+                    g.setColour (c.withMultipliedAlpha (0.55f)); g.strokePath (p, PathStrokeType (stroke * 0.7f)); g.setColour (c);
                     return;
                 default: break;
             }

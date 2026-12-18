@@ -70,6 +70,8 @@ struct ReaperBridge::Api
     bool  (*TrackFX_GetFormattedParamValue) (void* track, int fx, int param, char* buf, int sz) = nullptr;
     double (*TrackFX_GetParamNormalized) (void* track, int fx, int param) = nullptr;
     bool  (*TrackFX_SetParamNormalized) (void* track, int fx, int param, double value) = nullptr;
+    double (*TrackFX_GetParam) (void* track, int fx, int param, double* minval, double* maxval) = nullptr;
+    bool  (*TrackFX_SetParam) (void* track, int fx, int param, double value) = nullptr;
     int   (*TrackFX_AddByName) (void* track, const char* name, bool recFX, int instantiate) = nullptr;
     bool  (*TrackFX_Delete) (void* track, int fx) = nullptr;
     void  (*TrackFX_CopyToTrack) (void* src, int srcFx, void* dest, int destFx, bool isMove) = nullptr;
@@ -80,6 +82,7 @@ struct ReaperBridge::Api
     bool  (*ValidatePtr2) (void* proj, void* ptr, const char* type) = nullptr;
     void  (*Undo_BeginBlock2) (void* proj) = nullptr;
     void  (*Undo_EndBlock2) (void* proj, const char* desc, int flags) = nullptr;
+    void  (*MarkProjectDirty) (void* proj) = nullptr;
     void  (*PreventUIRefresh) (int count) = nullptr;
     bool  (*GetTrackStateChunk) (void* track, char* buf, int sz, bool isUndo) = nullptr;
     bool  (*SetTrackStateChunk) (void* track, const char* str, bool isUndo) = nullptr;
@@ -162,6 +165,8 @@ void ReaperBridge::resolve()
     getApi (reaper, a.TrackFX_GetFormattedParamValue, "TrackFX_GetFormattedParamValue");
     getApi (reaper, a.TrackFX_GetParamNormalized, "TrackFX_GetParamNormalized");
     getApi (reaper, a.TrackFX_SetParamNormalized, "TrackFX_SetParamNormalized");
+    getApi (reaper, a.TrackFX_GetParam, "TrackFX_GetParam");
+    getApi (reaper, a.TrackFX_SetParam, "TrackFX_SetParam");
     getApi (reaper, a.TrackFX_AddByName, "TrackFX_AddByName");
     getApi (reaper, a.TrackFX_Delete, "TrackFX_Delete");
     getApi (reaper, a.TrackFX_CopyToTrack, "TrackFX_CopyToTrack");
@@ -172,6 +177,7 @@ void ReaperBridge::resolve()
     getApi (reaper, a.ValidatePtr2, "ValidatePtr2");
     getApi (reaper, a.Undo_BeginBlock2, "Undo_BeginBlock2");
     getApi (reaper, a.Undo_EndBlock2, "Undo_EndBlock2");
+    getApi (reaper, a.MarkProjectDirty, "MarkProjectDirty");
     getApi (reaper, a.PreventUIRefresh, "PreventUIRefresh");
     getApi (reaper, a.GetTrackStateChunk, "GetTrackStateChunk");
     getApi (reaper, a.SetTrackStateChunk, "SetTrackStateChunk");
@@ -420,8 +426,12 @@ void ReaperBridge::focusWindow (int i)
    #endif
 }
 
+void ReaperBridge::muteUndo (bool m) { undoMuted = m; }
+void ReaperBridge::markDirty() { if (api != nullptr && api->MarkProjectDirty != nullptr) api->MarkProjectDirty (project); }
+
 void ReaperBridge::beginUndo()
 {
+    if (undoMuted) return;
     if (undoDepth++ == 0)
     {
         undoTouchedTracks = false;
@@ -431,7 +441,7 @@ void ReaperBridge::beginUndo()
 
 void ReaperBridge::endUndo (const juce::String& what)
 {
-    if (undoDepth <= 0) return;
+    if (undoMuted || undoDepth <= 0) return;
     if (--undoDepth == 0 && api->Undo_EndBlock2 != nullptr)
         api->Undo_EndBlock2 (project, ("Octopus: " + what).toRawUTF8(), undoTouchedTracks ? kUndoStateAll : kUndoStateFx);
 }
@@ -469,6 +479,20 @@ void ReaperBridge::setParam (int i, int p, double v)
         api->TrackFX_SetParamNormalized (track, i | chainFlag, p, juce::jlimit (0.0, 1.0, v));
 }
 
+bool ReaperBridge::getParamReal (int i, int p, double& v)
+{
+    if (! validIndex (i) || api->TrackFX_GetParam == nullptr) return false;
+    double mn = 0, mx = 0;
+    v = api->TrackFX_GetParam (track, i | chainFlag, p, &mn, &mx);
+    return true;
+}
+
+bool ReaperBridge::setParamReal (int i, int p, double v)
+{
+    if (! validIndex (i) || i == selfRaw || api->TrackFX_SetParam == nullptr) return false;
+    return api->TrackFX_SetParam (track, i | chainFlag, p, v);
+}
+
 // paramètre à crans (modes, interrupteurs...) : nombre de positions d'après les pas annoncés par le plugin
 int ReaperBridge::paramSteps (int i, int p)
 {
@@ -489,13 +513,17 @@ int ReaperBridge::paramSteps (int i, int p)
 bool ReaperBridge::trackChunk (void* tr, juce::String& out)
 {
     // l'état peut être gros (plugins avec échantillons / IR) : tampon agrandi jusqu'à ce qu'il ne soit pas plein
-    for (int size = 1 << 20; size <= (1 << 28); size <<= 2)
+    // v1.18.100 : commence à la taille de la dernière lecture (une seule lecture au lieu de 2 ou 3 : chaque lecture
+    // demande leur état à tous les plugins de la piste)
+    const int start = juce::jlimit (1 << 20, 1 << 28, juce::nextPowerOfTwo (lastChunkSize + lastChunkSize / 4 + 4096));
+    for (int size = start; size <= (1 << 28); size <<= 2)
     {
         juce::HeapBlock<char> buf ((size_t) size, true);
         if (! api->GetTrackStateChunk (tr, buf.get(), size, false)) return false;
         const auto len = strnlen (buf.get(), (size_t) size);
         if ((int) len < size - 1)
         {
+            if (tr == track) lastChunkSize = (int) len;
             out = juce::String (juce::CharPointer_UTF8 (buf.get()), len);
             return true;
         }

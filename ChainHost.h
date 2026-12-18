@@ -77,6 +77,8 @@ public:
     virtual void focusWindow (int index) { showWindow (index, true); }   // fenêtre du plugin au premier plan (ouverte si fermée)
     virtual void beginUndo() = 0;
     virtual void endUndo (const juce::String& what) = 0;
+    virtual void markDirty() {}                                         // v1.18.102 : le projet a changé (presets)
+    virtual void muteUndo (bool) {}                                    // v1.18.100 : rappel de preset sans point d'annulation
 
     // paramètres d'un effet (panneau à l'écran)
     virtual int numParams (int index) = 0;
@@ -85,6 +87,9 @@ public:
     virtual double getParam (int index, int p) = 0;
     virtual void setParam (int index, int p, double v) = 0;
     virtual int paramSteps (int index, int p) = 0;      // 0 = continu, 2 = interrupteur, n = n positions (modes...)
+    // v1.18.103 : valeur réelle du paramètre (curseurs JS : dB, pan...), sans passer par la valeur normalisée ; false si indisponible
+    virtual bool getParamReal (int, int, double&) { return false; }
+    virtual bool setParamReal (int, int, double) { return false; }
 
     // presets : état complet de la chaîne au format texte de REAPER (sans Octopus)
     //   capture : effets dans l'ordre, et position d'Octopus parmi eux (0 = Octopus en premier)
@@ -300,7 +305,7 @@ public:
         return a;
     }
 
-private:
+protected:
     juce::Array<FxInfo> chain;
     juce::NamedValueSet values, presetIdx;
     int nextId = 1;

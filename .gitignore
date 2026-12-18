@@ -2,3 +2,4 @@ build/
 simbuild/
 *.user
 .DS_Store
+docs/*.pdf

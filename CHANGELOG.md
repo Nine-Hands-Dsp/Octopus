@@ -1,0 +1,72 @@
+# Octopus — changelog
+
+## 1.18.110 (9 déc. 2026)
+- Effets entendus sans être activés (pitch, delay) : le MIDI qui commande Octopus (Program Change des presets, CC appris par les footswitches) continuait vers les pédales de la piste. Un Program Change du Chocolate faisait charger un preset d'usine à Wharry (qui se rallume tout seul) et à Eight Echo. Ce MIDI s'arrête maintenant dans Octopus ; le reste (notes, CC d'expression appris directement par une pédale, CC envoyés par un double appui) continue.
+- 1.18.109 aggravait le cas : Wharry qui se rallumait tout seul était pris pour un clic sur son bouton, et sa case REAPER se recochait.
+- Rappel de preset : dernière passe qui donne à chaque bloc son état ON / OFF exact (interrupteur de la pédale et case REAPER). Corrige des blocs qui pouvaient rester éteints alors que le preset les voulait allumés (test : 3000 actions au hasard, 0 écart contre 385 en 1.18.109 et 71 en 1.18.108).
+
+## 1.18.109 (9 déc. 2026)
+- Le bouton (footswitch) dans la fenêtre d'une pédale retrouve sa fonction : il coupe ET rallume la pédale. Depuis 1.18.106, Octopus remettait l'interrupteur sur ON à chaque coupure et coupait le bloc dans REAPER à la place : le bouton de la pédale ne pouvait plus la rallumer (ex. Strong Pickle).
+- Bypass REAPER (blocs sans queue) : interrupteur de la pédale et case REAPER vont maintenant ensemble. OFF = pédale éteinte (le bouton l'affiche) ET plus aucun calcul. Bouton de la pédale coupé -> case décochée ; rallumé -> case recochée ; case recochée dans REAPER -> pédale rallumée ; case décochée -> pédale affichée OFF.
+- Pendant un rappel de preset, Octopus ne touche pas aux interrupteurs (pas de confusion avec un clic dans une pédale).
+- Testé sur la chaîne de démonstration (clic dans la pédale, footswitch Octopus, case REAPER, dans tous les ordres).
+
+## 1.18.108 (5 déc. 2026)
+- Changement de preset le plus rapide possible, même entre deux chaînes très différentes :
+  - la piste n'est plus relue quand elle a encore la chaîne du preset en cours (avant : REAPER demandait son état à chaque plugin, captures NAM comprises) ;
+  - un plugin déjà chargé et réglé pareil est gardé tel quel (comme avant) ;
+  - nouveau : un plugin du même type mais réglé autrement (ex. Ampire avec une autre capture) est gardé et reçoit l'état du nouveau preset, sans être rechargé ;
+  - seuls les plugins absents de la chaîne actuelle sont chargés.
+- L'état de chaque plugin est maintenant gardé avec le preset (à l'enregistrement, ou lu 1,5 s après le premier rappel d'un ancien preset) : le passage suivant est direct.
+- Testé sur la chaîne de démonstration : 0 relecture de piste, seuls les plugins nouveaux chargés, chaîne finale identique au preset.
+
+## 1.18.107 (5 déc. 2026)
+- Changement de preset quasi instantané quand deux presets ne diffèrent que par les réglages du split (mute, niveau, pan, phase des voies dans Merge, ex. 1A voie A / 1B voie B) : les curseurs du Merge sont réglés directement au lieu de recharger l'effet. Avant, recharger le Merge faisait relire toute la piste par REAPER, Ampire et ses captures NAM compris (~1 s).
+- Même chose au rappel d'un preset de même forme hors chemin rapide (après ouverture du projet).
+
+## 1.18.106 (30 nov. 2026)
+- Bypass automatique : un bloc éteint est maintenant vraiment coupé par REAPER (case décochée, plus aucun calcul), sauf les delays, reverbs et effets de type freeze (Eight Echo, Holyverb, Lascaux, Timeless, Space Sonar, Echoflex, Backdraft, Freeze Shimmer, Textural…) qui gardent l'interrupteur de la pédale pour que les queues s'éteignent naturellement. Le plugin reste chargé : rallumage au footswitch aussi rapide qu'avant. Corrige les craquements dus à Ampire éteint qui continuait de calculer sa capture NAM.
+- Un interrupteur de pédale resté coupé (anciens projets et presets, clic dans la pédale) est remis sur ON et le bloc est coupé par REAPER à la place.
+- Le choix manuel (clic droit > Bypass mode) reste prioritaire.
+- Fenêtre d'ajout d'un effet : s'ouvre directement sur l'onglet NINE HANDS | DSP (au lieu de All).
+
+## 1.18.105 (30 nov. 2026)
+- Taille de la fenetre : a chaque ouverture d'un projet, d'une chaine ou d'un preset, la fenetre s'ouvre a la taille par defaut choisie (clic droit > Plugin size > Default size). Une taille choisie pour une seule fenetre reste valable jusqu'a la fermeture de REAPER.
+
+Tenu à chaque modification (NINE HANDS | DSP). Le plus récent en haut.
+
+## 1.18.104 — 30 nov. 2026
+- Couleurs A B C D E F (BANKS > Colours and glow) communes à tous les presets et toutes les banks : choisir la couleur d'une lettre l'applique au preset de cette lettre dans les 16 banks (couleur propre retirée).
+- Ces couleurs sont enregistrées dans la bibliothèque partagée (tous les Octopus) et dans l'export des banks.
+
+## 1.18.103 — 30 nov. 2026
+- Split : le Merge recevait +8 dB sur chaque voie au lieu de 0 dB (valeur normalisée de REAPER mal convertie pour les curseurs JS) → gain en trop en split. Niveau et pan du Merge désormais écrits et lus en valeurs réelles (dB, -100..100). Les splits existants à +8,0 dB sur les trois voies sont remis à 0 dB automatiquement.
+- Renommage du preset dans l'en-tête : plus de cadre ni de fond, même police et même position que le nom affiché (le texte ne se décale plus).
+
+## 1.18.102 — 30 nov. 2026
+- Presets et banks communs à tous les Octopus : bibliothèque `banks.octobank` dans `%APPDATA%\Nine Hands DSP\Octopus\`, écrite dès qu'un preset change (enregistrement, nom, couleur, import) et relue quand un autre Octopus la modifie.
+- À la première ouverture, si la bibliothèque existe, elle remplace les presets du projet ; ceux-ci sont d'abord copiés dans `Octopus\Backups\`. Sans bibliothèque, elle est créée à partir des presets du projet.
+- REAPER marque le projet comme modifié quand un preset change (avant, fermer sans enregistrer pouvait perdre les presets).
+
+## 1.18.101 — 23 nov. 2026
+- Changement entre deux presets de la même chaîne sans lecture de la piste : comparaison des presets enregistrés, ON/OFF direct, seuls les blocs aux réglages différents rechargés.
+- Ligne d'état : temps du changement et blocs rechargés.
+
+## 1.18.100 — 23 nov. 2026
+- État d'Octopus mis en cache (plus recompressé à chaque demande de REAPER).
+- Rappel de preset sans point d'annulation ; lecture de la piste en une passe.
+
+## 1.18.99 — 23 nov. 2026
+- Tuiles de Breath (EQ, air), Hush (dynamique), Patina (drive, grain) ; descriptions au survol manquantes ajoutées.
+
+## 1.18.98 — 23 nov. 2026
+- Changement de preset : effets identiques gardés et déplacés, seuls les autres rechargés.
+
+## 1.18.97 — 21 nov. 2026
+- Agrandissement sans zoom ni rognage (plus de proportions imposées à la fenêtre, garde-fou).
+
+## 1.18.96 — 20 nov. 2026
+- Icônes et familles pour 509, Backdraft, Grinder, Lascaux, LMix, LoudMix, MasterMix, PreMix, QMix, Spindeck, Timeless, Tolana.
+
+## 1.18.95 — 20 nov. 2026
+- Le coin bas droit agrandit Octopus jusqu'à la taille de l'écran ; centrage seulement en plein écran.

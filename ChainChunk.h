@@ -181,4 +181,30 @@ namespace ChainChunk
 
     // contenu « réglages » d'un effet : sans l'état ON/OFF, l'identifiant, la position de fenêtre
     inline juce::String settings (const juce::String& entry) { return without (entry, { "BYPASS", "FXID", "FLOATPOS", "WAK" }); }
+
+    // v1.18.107 : valeurs des curseurs d'un effet JS (ligne qui suit "<JS ..."), "-" = curseur absent ; vide si ce n'est pas un JS
+    inline juce::StringArray jsSliders (const juce::String& entry)
+    {
+        bool next = false;
+        for (auto& raw : lines (entry))
+        {
+            const auto t = raw.trim();
+            if (next) { juce::StringArray v; v.addTokens (t, " ", ""); v.removeEmptyStrings(); return v; }
+            if (t.startsWith ("<JS")) next = true;
+        }
+        return {};
+    }
+    // deux réglages JS qui ne diffèrent que par les valeurs des curseurs (même effet, même nombre de valeurs)
+    inline bool sameJsExceptSliders (const juce::String& a, const juce::String& b)
+    {
+        const auto va = jsSliders (a), vb = jsSliders (b);
+        if (va.isEmpty() || va.size() != vb.size()) return false;
+        auto rest = [] (const juce::String& e)
+        {
+            juce::StringArray out; bool next = false;
+            for (auto& raw : lines (settings (e))) { const auto t = raw.trim(); if (next) { next = false; continue; } if (t.startsWith ("<JS")) next = true; out.add (t); }
+            return out.joinIntoString ("\n");
+        };
+        return rest (a) == rest (b);
+    }
 }
