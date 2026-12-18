@@ -2,6 +2,7 @@
 #include <map>
 #include <juce_data_structures/juce_data_structures.h>
 #include "ChainHost.h"
+#include "ChainChunk.h"
 
 // Cerveau d'Octopus (thread de messages uniquement) : image de la chaîne de la piste, actions sur les blocs,
 // banks / presets, mode PRESET / STOMP des footswitchs, MIDI learn. Fonctionne aussi fenêtre fermée
@@ -146,7 +147,7 @@ public:
         return c != 0 ? c : fsColour (idx % kSlots);
     }
     bool hasOwnColour (int idx) const { return presets[(size_t) juce::jlimit (0, kPresets - 1, idx)].colour != 0; }
-    void setPresetColour (int idx, juce::uint32 c) { presets[(size_t) juce::jlimit (0, kPresets - 1, idx)].colour = c; changed(); }
+    void setPresetColour (int idx, juce::uint32 c) { presets[(size_t) juce::jlimit (0, kPresets - 1, idx)].colour = c; presetsChanged(); }
     static constexpr juce::uint32 kDefaultFsColour = 0xff6fc8ff;
 
     const juce::StringArray& stompKeys (int fs) const { static const juce::StringArray none; return juce::isPositiveAndBelow (fs, kKeys) ? stompGuids[fs] : none; }
@@ -174,11 +175,19 @@ public:
 
     // Semitones : globale, mais un preset peut garder la sienne (rappelée à son chargement)
     int  presetSemi (int idx) const { return presets[(size_t) juce::jlimit (0, kPresets - 1, idx)].semi; }
-    void setPresetSemi (int idx, int semi) { presets[(size_t) juce::jlimit (0, kPresets - 1, idx)].semi = semi; changed(); }
+    void setPresetSemi (int idx, int semi) { presets[(size_t) juce::jlimit (0, kPresets - 1, idx)].semi = semi; presetsChanged(); }
     std::function<int()> semiNow;                       // preset Semitones en cours (processeur)
     std::function<void (int)> semiApply;                // le processeur change de preset Semitones
 
-    juce::ValueTree banksTree() const;                  // export d'un fichier de banks
+    juce::ValueTree banksTree (bool withStates = true) const;                  // export d'un fichier de banks
+    int presetsRevision() const { return banksRev; }    // v1.18.112 : change seulement quand les presets changent
+    // v1.18.112 : réserve de plugins (plugins retirés par un changement de preset gardés chargés, coupés, sur une piste
+    // cachée, pour revenir sans rechargement)
+    static constexpr int kReserveMax = 12;
+    bool reserveOn = true;
+    void setReserve (bool on) { reserveOn = on; if (! on) emptyReserve(); }
+    void emptyReserve();
+    int reserveCount() const { return (int) parked.size(); }
     bool importBanks (const juce::ValueTree& t);
     void replacePresets (const juce::ValueTree& t);    // v1.18.102 : bibliothèque commune à tous les Octopus
 
@@ -261,6 +270,7 @@ private:
     // bouton de la pédale garde sa fonction : on suit ses changements au lieu de le remettre sur ON
     struct SwSeen { bool enabled = true, sw = true; };
     std::map<juce::String, SwSeen> swSeen;
+    int banksRev = 0;
     bool inLoad = false;
     void finishOnStates (const Preset& p);
     std::map<juce::String, int> bypassPrefs;              // par plugin (nom d'origine)
@@ -277,11 +287,25 @@ private:
     juce::String readState (int chainIndex);
     void fillStates (int idx);              // états des plugins du preset chargé, lus quand tout est calme
     int fillIdx = -1; double fillAt = 0.0;
+    struct Parked { juce::String guid, name, typeLine, state; double used = 0.0; };
+    std::vector<Parked> parked;
+    std::map<juce::String, double> retuneMs;            // v1.18.112 : temps de prise d'état par type de plugin
+    bool preferSwap (const Preset& p, int i) const
+    {
+        if (! reserveOn) return false;
+        const auto it = retuneMs.find (ChainChunk::typeLine (p.entries[i]));
+        return it != retuneMs.end() && it->second > 40.0;
+    }
+    void syncParked();
+    void parkOrRemove (int chainIndex, const juce::String& typeLine, const juce::String& state);
+    int reserveFind (const Preset& p, int i, bool exactOnly) const;
+    bool unparkInto (int k, int at, const Preset& p, int i);
     void changed();                                     // l'état sauvé a changé
+    void presetsChanged() { ++banksRev; changed(); }    // v1.18.112 : les presets eux-mêmes ont changé (bibliothèque à écrire)
     void trigger (int target);
     int chainIndexForBlock (int blockPos) const;        // indice REAPER où insérer pour être à cette position de bloc
     void input (int target, bool on, std::array<bool, numTargets>& prev, bool first);
-    static juce::ValueTree presetToTree (const Preset& p, int idx);
+    static juce::ValueTree presetToTree (const Preset& p, int idx, bool withStates = true);
     static Preset presetFromTree (const juce::ValueTree& t);
     static int presetIndexFromTree (const juce::ValueTree& c, int version);   // version 1 : 4 presets par bank
 };

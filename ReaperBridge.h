@@ -60,6 +60,10 @@ public:
     bool getFxState (int index, juce::String& key, juce::String& data) override;
     bool setFxState (int index, const juce::String& key, const juce::String& data) override;
     juce::Array<InstalledFx> installed() override;
+    bool parkFx (int index) override;
+    bool unparkFx (const juce::String& guid, int at) override;
+    void dropParked (const juce::String& guid) override;
+    void parkedList (juce::StringArray& guids, juce::StringArray& names) override;
 
 private:
     struct Api;                               // pointeurs vers les fonctions de l'API de REAPER
@@ -84,6 +88,10 @@ private:
     int lastChunkSize = 0;
     bool undoMuted = false;
     bool namedBig (int raw, const char* key, juce::String& out);
+    int lastStateSize = 0;
+    void* cacheTrack (bool create);                     // v1.18.112 : piste cachée de la réserve de plugins
+    juce::String guidOf (void* tr, int raw);
+    int findGuid (void* tr, const juce::String& guid);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ReaperBridge)
 };

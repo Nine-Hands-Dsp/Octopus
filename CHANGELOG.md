@@ -1,5 +1,16 @@
 # Octopus — changelog
 
+## 1.18.112 (18 déc. 2026)
+- Réserve de plugins (nouveau, active par défaut) : un plugin retiré par un changement de preset n'est plus détruit. Il part, coupé (aucun calcul), sur une piste cachée propre à cet Octopus (« Octopus cache … », masquée, muette, sans envoi au master) et revient instantanément, sans rechargement, quand un preset le redemande. Jusqu'à 12 plugins, le plus ancien est libéré au-delà. Clic droit > Preset switching : activer / désactiver, vider la réserve.
+- Plugins lourds (prise de réglage de plus de 40 ms, ex. Ampire qui recharge sa capture NAM) : au lieu de recharger le même exemplaire à chaque changement, Octopus garde un exemplaire par réglage dans la réserve ; les allers-retours entre deux presets deviennent instantanés.
+- Ampire et les autres plugins à gros état (captures, IR) : leur état n'était jamais gardé avec le preset (lecture arrêtée à 64 Ko), d'où un rechargement complet à chaque changement. Corrigé : l'état est lu en entier, quelle que soit sa taille.
+- Footswitch MIDI : l'action part dès l'arrivée du message (avant : jusqu'à 33 ms d'attente du minuteur d'Octopus).
+- Fin de rappel de preset : seuls les blocs qui ne sont pas déjà dans le bon état ON / OFF sont touchés.
+- Bibliothèque des presets : réécrite seulement quand un preset change (avant : à chaque footswitch), comparée en binaire, compressée et écrite hors du thread de l'interface (plus d'à-coup).
+- Projet REAPER plus léger : l'état des plugins (cache de changement rapide) reste dans la bibliothèque partagée et n'est plus copié dans le projet ; REAPER relit donc moins de données avec la piste.
+- Bypass : choix confirmé. Delays, reverbs et effets à queue gardent l'interrupteur de la pédale (queues naturelles) ; tous les autres sont coupés par REAPER (zéro calcul), interrupteur de la pédale synchronisé.
+- Tests du simulateur REAPER : état de 600 Ko lu en entier, réserve (plugins repris sans rechargement, piste cachée), échange de deux exemplaires d'un plugin lourd sans aucune prise de réglage, 300 rappels au hasard entre 4 chaînes différentes sans écart.
+
 ## 1.18.111 (18 déc. 2026)
 - Fusion des versions GitHub et NAS.
 - MIDI : un CC appris ne répond plus que sur le canal MIDI où il a été appris (avant : le même numéro de CC sur n'importe quel canal déclenchait la commande). Les assignations des projets enregistrés avant gardent « tous les canaux ».

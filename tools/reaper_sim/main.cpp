@@ -29,13 +29,14 @@ struct FakeFx
 static const juce::StringArray kFactoryPresets { "Default", "Bright", "Dark" };
 static const juce::StringArray kUserPresets { "My lead" };
 static juce::File gUserIni;
-struct FakeTrack { String name; std::vector<FakeFx> fx, rec; int recArm = 0, nchan = 2; };
+struct FakeTrack { String name; std::vector<FakeFx> fx, rec; int recArm = 0, nchan = 2; std::map<String, double> info; };
 static juce::File gResource;              // dossier de ressources de REAPER simulé (effets JS de routage)
 static int gPlayState = 0;
 
 static std::vector<std::unique_ptr<FakeTrack>> gTracks;
 static FakeTrack* gParent = nullptr;
 static int gSerial = 1, gUndoOpen = 0, gUndoBlocks = 0, gRefresh = 0;
+static int gStateSets = 0, gSlowStateMs = 0;     // v1.18.112 : états appliqués (vst_chunk) et lenteur simulée d'un plugin lourd
 static juce::StringArray gInstalled { "VST3: CHROMA (NINE HANDS | DSP)", "VST3: Doorn (NINE HANDS | DSP)", "VST3: Holyverb (NINE HANDS | DSP)",
                                       "VST3: Pipeline (NINE HANDS | DSP)", "VST3: ReaEQ (Cockos)", "VST3i: Surge XT (Surge Synth Team)",
                                       "VST3: Octopus (NINE HANDS | DSP)" };
@@ -186,7 +187,13 @@ namespace api
     }
     void TrackFX_Show (void* t, int fx, int flag) { if (auto* f = fxAt (t, fx)) f->open = flag == 3; }
     double GetMediaTrackInfo_Value (void* t, const char* p) { return String (p) == "I_RECARM" ? (double) T (t)->recArm : String (p) == "I_NCHAN" ? (double) T (t)->nchan : 0.0; }
-    bool SetMediaTrackInfo_Value (void* t, const char* p, double v) { if (String (p) == "I_NCHAN") { T (t)->nchan = (int) v; return true; } return false; }
+    bool SetMediaTrackInfo_Value (void* t, const char* p, double v) { if (String (p) == "I_NCHAN") { T (t)->nchan = (int) v; return true; } T (t)->info[String (p)] = v; return true; }
+    bool GetSetMediaTrackInfo_String (void* t, const char* p, char* s, bool set)
+    {
+        if (String (p) != "P_NAME") return false;
+        if (set) T (t)->name = String::fromUTF8 (s); else copyOut (T (t)->name, s, 256);
+        return true;
+    }
     const char* GetResourcePath() { static std::string s; s = gResource.getFullPathName().toStdString(); return s.c_str(); }
     int GetPlayStateEx (void*) { return gPlayState; }
     bool GetTrackName (void* t, char* b, int sz) { copyOut (T (t)->name, b, sz); return true; }
@@ -275,7 +282,12 @@ namespace api
     bool TrackFX_GetNamedConfigParm2 (void* t, int fx, const char* p, char* b, int sz)
     {
         auto* f = fxAt (t, fx); if (! f) return false;
-        if (String (p) == "vst_chunk") { copyOut (chunkOf (*f), b, sz); return true; }
+        if (String (p) == "vst_chunk")
+        {
+            const auto c = chunkOf (*f);
+            if ((int) c.getNumBytesAsUTF8() + 1 > sz) return false;     // comme REAPER : tampon trop petit -> faux
+            copyOut (c, b, sz); return true;
+        }
         return TrackFX_GetNamedConfigParm (t, fx, p, b, sz);
     }
     bool TrackFX_SetNamedConfigParm2 (void* t, int fx, const char* p, const char* v)
@@ -283,6 +295,8 @@ namespace api
         auto* f = fxAt (t, fx); if (! f) return false;
         if (String (p) == "vst_chunk")
         {
+            ++gStateSets;
+            if (gSlowStateMs > 0) juce::Thread::sleep (gSlowStateMs);   // plugin lourd (capture NAM à recharger)
             juce::MemoryOutputStream mo; juce::Base64::convertFromBase64 (mo, String (v));
             auto parts = juce::StringArray::fromTokens (mo.toString(), "|", "");
             f->params.clear();
@@ -309,7 +323,7 @@ public:
             F(guidToString), F(TrackFX_GetNumParams), F(TrackFX_GetParamName), F(TrackFX_GetFormattedParamValue), F(TrackFX_GetParamNormalized),
             F(TrackFX_SetParamNormalized), F(TrackFX_AddByName), F(TrackFX_Delete), F(TrackFX_CopyToTrack), F(TrackFX_Show), F(GetTrackName),
             F(ValidatePtr2), F(Undo_BeginBlock2), F(Undo_EndBlock2), F(PreventUIRefresh), F(GetTrackStateChunk), F(SetTrackStateChunk),
-            F(InsertTrackInProject), F(DeleteTrack), F(GetTrack), F(CountTracks), F(EnumInstalledFX), F(GetAppVersion), F(GetMediaTrackInfo_Value), F(GetPlayStateEx), F(SetMediaTrackInfo_Value), F(GetResourcePath)
+            F(InsertTrackInProject), F(DeleteTrack), F(GetTrack), F(CountTracks), F(EnumInstalledFX), F(GetAppVersion), F(GetMediaTrackInfo_Value), F(GetPlayStateEx), F(SetMediaTrackInfo_Value), F(GetResourcePath), F(GetSetMediaTrackInfo_String)
             #undef F
         };
         auto it = m.find (name);
@@ -523,6 +537,13 @@ int main()
         const bool set = bridge.setFxState (hb, key, data);
         check (got && set && key == "vst_chunk" && std::abs (holy.params[0] - 0.12) < 1e-9 && std::abs (holy.params[2] - 0.56) < 1e-9 && holy.presetIdx == -1,
                "preset utilisateur d'Octopus : état du plugin lu (" + key + ") puis rétabli");
+        // v1.18.112 : état plus gros que le premier tampon (capture NAM d'Ampire : plusieurs centaines de Ko)
+        const auto oldState = holy.state;
+        holy.state = String::repeatedString ("NAM-capture-", 40000);
+        String k2, d2;
+        const bool big = bridge.getFxState (hb, k2, d2);
+        check (big && k2 == "vst_chunk" && d2.length() > 400000, "état de plugin de " + String (d2.length() / 1024) + " Ko lu en entier (tampon agrandi)");
+        holy.state = oldState;
     }
 
     // ---- Eight Echo en STOMP : le footswitch coupe la pédale avec son propre interrupteur « Effect On »
@@ -625,6 +646,92 @@ int main()
         check (rnames (tr) == "[OCTO] Holyverb < Holyverb |B Pipeline >", "glisser un bloc sous un autre : split avec ce bloc en voie B : " + rnames (tr));
         eng.toggleFold (0);
         check (eng.isFolded (0) && eng.blockName (eng.groups()[0].split) == "Holyverb || Pipeline", "groupe replié : " + eng.blockName (eng.groups()[0].split));
+        gParent = nullptr;
+    }
+
+    // ---- v1.18.112 : réserve de plugins (piste cachée) : un plugin retiré par un preset revient sans être rechargé
+    {
+        gParent = &tr;
+        tr.fx.clear(); tr.rec.clear();
+        auto o = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); o.token = &token; tr.fx.push_back (o);
+        tr.fx.push_back (makeFx ("VST3: Doorn (NINE HANDS | DSP)"));
+        tr.fx.push_back (makeFx ("VST3: Holyverb (NINE HANDS | DSP)"));
+        tr.fx[2].params = { 0.2, 0.5, 0.5 };
+        eng.refreshNow(); eng.save (12);                            // 3A : Doorn, Holyverb
+        tr.fx.erase (tr.fx.begin() + 1, tr.fx.end());
+        tr.fx.push_back (makeFx ("VST3: Pipeline (NINE HANDS | DSP)"));
+        tr.fx.push_back (makeFx ("VST3: ReaEQ (Cockos)"));
+        tr.fx[2].enabled = false;
+        const int pipeS = tr.fx[1].serial, eqS = tr.fx[2].serial;
+        eng.refreshNow(); eng.save (13);                            // 3B : Pipeline, ReaEQ (coupé)
+        const auto tracksBefore = gTracks.size();
+        eng.load (12);
+        check (names (tr) == "[OCTO] > Doorn > Holyverb" && std::abs (tr.fx[2].params[0] - 0.2) < 1e-9, "réserve : 3A rappelé (" + names (tr) + ")");
+        const int doS = tr.fx[1].serial, hoS = tr.fx[2].serial;
+        FakeTrack* cache = nullptr;
+        for (auto& t : gTracks) if (t->name.startsWith ("Octopus cache")) cache = t.get();
+        check (cache != nullptr && gTracks.size() == tracksBefore + 1 && cache->fx.size() == 2 && ! cache->fx[0].enabled && ! cache->fx[1].enabled
+               && cache->info["B_SHOWINTCP"] == 0.0 && cache->info["B_SHOWINMIXER"] == 0.0 && cache->info["B_MAINSEND"] == 0.0 && cache->info["B_MUTE"] == 1.0,
+               "Pipeline et ReaEQ en réserve : piste cachée, muette, sans envoi, plugins coupés");
+        eng.load (13);
+        check (names (tr) == "[OCTO] > Pipeline > ReaEQ(off)" && tr.fx[1].serial == pipeS && tr.fx[2].serial == eqS,
+               "3B : Pipeline et ReaEQ repris de la réserve, sans rechargement (" + names (tr) + ")");
+        check (eng.message().contains ("ms") && ! eng.message().contains ("reloaded"), "aucun plugin rechargé : " + eng.message());
+        eng.load (12);
+        check (names (tr) == "[OCTO] > Doorn > Holyverb" && tr.fx[1].serial == doS && tr.fx[2].serial == hoS && std::abs (tr.fx[2].params[0] - 0.2) < 1e-9,
+               "3A : Doorn et Holyverb repris de la réserve, même exemplaires, mêmes réglages");
+
+        // plugin lourd (prise d'état > 40 ms) : deux exemplaires, allers-retours sans aucune prise d'état
+        tr.fx[2].params = { 0.9, 0.5, 0.5 };
+        eng.refreshNow(); eng.save (14);                            // 3C : même chaîne, Holyverb à 0.9
+        gSlowStateMs = 60;
+        eng.load (12);                                              // 1re fois : Holyverb réglé (lent, mesuré)
+        eng.load (14);                                              // lourd : 2e exemplaire chargé, le 1er en réserve
+        gStateSets = 0;
+        const int s14 = tr.fx[2].serial;
+        eng.load (12);
+        const int s12 = tr.fx[2].serial;
+        eng.load (14);
+        check (tr.fx[2].serial == s14 && s12 != s14 && gStateSets == 0 && std::abs (tr.fx[2].params[0] - 0.9) < 1e-9,
+               "plugin lourd : deux exemplaires échangés via la réserve, aucune prise d'état (" + String (gStateSets) + ")");
+        gSlowStateMs = 0;
+        // aléatoire : 4 presets de chaînes très différentes, 300 rappels : chaîne et ON / OFF toujours exacts
+        {
+            const char* pool[] = { "VST3: Doorn (NINE HANDS | DSP)", "VST3: Holyverb (NINE HANDS | DSP)", "VST3: Pipeline (NINE HANDS | DSP)",
+                                   "VST3: ReaEQ (Cockos)", "VST3: CHROMA (NINE HANDS | DSP)" };
+            juce::Random rnd (42);
+            std::vector<String> want (4);
+            for (int k = 0; k < 4; ++k)
+            {
+                tr.fx.erase (tr.fx.begin() + 1, tr.fx.end());
+                const int n = 1 + rnd.nextInt (4);
+                for (int m = 0; m < n; ++m)
+                {
+                    auto f = makeFx (pool[rnd.nextInt (5)]);
+                    f.params = { rnd.nextInt (3) * 0.3, 0.5, 0.5 };
+                    f.enabled = rnd.nextBool();
+                    tr.fx.push_back (f);
+                }
+                eng.refreshNow(); eng.save (20 + k);
+                want[(size_t) k] = names (tr);
+                for (auto& f : tr.fx) want[(size_t) k] << "|" << String (f.params[0], 2);
+            }
+            int bad = 0, loads = 0; size_t maxTracks = gTracks.size();
+            for (int step = 0; step < 300; ++step)
+            {
+                const int k = rnd.nextInt (4);
+                eng.load (20 + k); ++loads;
+                String got = names (tr);
+                for (auto& f : tr.fx) got << "|" << String (f.params[0], 2);
+                if (got != want[(size_t) k]) { if (++bad < 4) std::printf ("    attendu %s\n    obtenu  %s\n", want[(size_t) k].toRawUTF8(), got.toRawUTF8()); }
+                maxTracks = std::max (maxTracks, gTracks.size());
+            }
+            check (bad == 0 && maxTracks == gTracks.size() && cache->fx.size() <= (size_t) OctopusEngine::kReserveMax,
+                   "300 rappels au hasard entre 4 chaînes différentes : " + String (bad) + " écart, réserve de " + String ((int) cache->fx.size()) + " plugins");
+        }
+        eng.setReserve (false);
+        check (cache->fx.empty(), "réserve désactivée : vidée");
+        eng.setReserve (true);
         gParent = nullptr;
     }
 
