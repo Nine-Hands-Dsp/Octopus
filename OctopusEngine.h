@@ -190,7 +190,7 @@ public:
     int ccOf (int t) const { return cc[(size_t) t]; }
     bool latching (int t) const { return latch[(size_t) t]; }
     void setLatching (int t, bool on) { latch[(size_t) t] = on; changed(); }
-    void clearCc (int t) { cc[(size_t) t] = -1; changed(); }
+    void clearCc (int t) { cc[(size_t) t] = -1; ccCh[(size_t) t] = 0; changed(); }
     bool programChange = true;                          // Program Change 1..64 = presets 1A..16D
     void setProgramChange (bool on) { programChange = on; changed(); }
     void resetMidi();
@@ -237,6 +237,7 @@ private:
 
     std::array<juce::uint32, kFs> fsCol { kDefaultFsColour, kDefaultFsColour, kDefaultFsColour, kDefaultFsColour, kDefaultFsColour, kDefaultFsColour };
     std::array<int, numTargets> cc;
+    std::array<int, numTargets> ccCh;                    // v1.18.111 : canal MIDI appris avec le CC (0 = tous, anciens projets)
     std::array<bool, numTargets> latch;
     std::array<bool, numTargets> ccPrev, paramPrev;
     std::array<float, numTargets> paramLast;
