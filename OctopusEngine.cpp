@@ -2292,6 +2292,7 @@ void OctopusEngine::preloadTick()
     }
     if (! preload) return;
     const int act = host.slotActive();
+    if (buildTick % 3 == 0) host.slotSyncMix();                              // v1.18.119 : fader / pan / mute de la piste d'Octopus
     // queues de l'ancien preset finies : plus aucun calcul pour lui
     for (int k = 0; k < kSlots; ++k)
         if (k != act && slotLeft[k] > 0.0 && now - slotLeft[k] > kSpillMs) { host.slotProcessing (k, false); slotLeft[k] = 0.0; }

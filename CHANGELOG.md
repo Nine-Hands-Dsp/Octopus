@@ -1,5 +1,9 @@
 # Octopus — changelog
 
+## 1.18.119 (19 déc. 2026)
+- Presets pré-chargés : même niveau de sortie qu'avant. L'envoi vers la piste du preset partait après le fader de la piste d'Octopus : le fader (et le pan) agissaient avant la chaîne, sur l'entrée d'Ampire (un fader au-dessus de 0 dB poussait l'ampli, plus de gain en sortie), et le pan était appliqué deux fois. L'envoi part maintenant avant le fader, et le volume, le pan, la largeur et le mute de la piste d'Octopus sont recopiés en continu sur les pistes des presets : ils agissent après la chaîne, une seule fois, comme sans pré-chargement. Les pistes créées par la 1.18.118 sont corrigées d'elles-mêmes.
+- Tests du simulateur REAPER : envoi avant le fader, fader / pan recopiés sur la piste du preset joué.
+
 ## 1.18.118 (19 déc. 2026)
 - Presets pré-chargés (nouveau, au choix, désactivé par défaut : clic droit > Preset switching > Pre-loaded presets). Chaque preset de la bank en cours est chargé une fois pour toutes sur sa propre piste cachée, juste sous la piste d'Octopus (dans le même dossier), qui lui envoie le son. Changer de preset ne charge ni ne règle plus aucun plugin : Octopus ouvre le son du nouveau preset et ferme celui de l'ancien. Changement instantané, quelles que soient les deux chaînes (autres pédales, autres captures).
 - Pas de clic : un petit effet JS « Nine Hands Slot » tient la place d'Octopus dans chaque preset et ouvre / ferme le son en 4 ms. Les queues (delay, reverb) de l'ancien preset continuent de sonner ; 6 s plus tard, REAPER cesse de le calculer (aucun calcul pour les presets qui ne jouent pas).

@@ -1072,12 +1072,18 @@ bool ReaperBridge::slotBuild (int k, const juce::String& label, const juce::Stri
             if (si >= 0)
             {
                 api->SetTrackSendInfo_Value (home, 0, si, "B_MUTE", 1.0);
-                api->SetTrackSendInfo_Value (home, 0, si, "I_SENDMODE", 0.0);        // après le fader de la piste d'Octopus
+                // v1.18.119 : avant le fader (après les effets) : la chaîne reçoit la sortie d'Octopus telle quelle ; le fader,
+                // le pan et le mute de la piste d'Octopus sont recopiés sur la piste du preset (slotSyncMix) et agissent donc
+                // après la chaîne, une seule fois, comme sans pré-chargement. (Après le fader, ils agissaient AVANT la chaîne :
+                // un fader au-dessus de 0 dB poussait l'entrée d'Ampire, et le pan était appliqué deux fois.)
+                api->SetTrackSendInfo_Value (home, 0, si, "I_SENDMODE", 3.0);
                 api->SetTrackSendInfo_Value (home, 0, si, "I_SRCCHAN", 0.0);
                 api->SetTrackSendInfo_Value (home, 0, si, "I_DSTCHAN", 0.0);
                 api->SetTrackSendInfo_Value (home, 0, si, "D_VOL", 1.0);
             }
             slotCache[k] = tr;
+            for (auto* prm : { "D_VOL", "D_PAN", "D_WIDTH", "B_MUTE", "I_PANMODE", "D_DUALPANL", "D_DUALPANR" })
+                api->SetMediaTrackInfo_Value (tr, prm, api->GetMediaTrackInfo_Value (home, prm));
             const int got = api->TrackFX_GetCount (tr);
             ok = got == chain.size() && si >= 0;
             if (! ok && error.isEmpty()) error = got != chain.size() ? "Some plug-ins of the preset are missing (" + juce::String (got - 1) + " / " + juce::String (entries.size()) + ")"
@@ -1098,12 +1104,17 @@ bool ReaperBridge::slotActivate (int k)
     // nouveau preset : calculé, envoi ouvert, repère ouvert (rampe de 4 ms) ; les autres : repère fermé (leurs queues
     // continuent, l'envoi est coupé quand Octopus arrête de les calculer, voir slotProcessing)
     api->SetMediaTrackInfo_Value (tr, "I_FXEN", 1.0);
-    if (const int si = sendIndex (tr); si >= 0) api->SetTrackSendInfo_Value (home, 0, si, "B_MUTE", 0.0);
+    if (const int si = sendIndex (tr); si >= 0)
+    {
+        api->SetTrackSendInfo_Value (home, 0, si, "B_MUTE", 0.0);
+        api->SetTrackSendInfo_Value (home, 0, si, "I_SENDMODE", 3.0);   // v1.18.119 : avant le fader (pistes de la 1.18.118 comprises)
+    }
     for (int j = 0; j < 8; ++j)
         if (j != k) if (auto* o = slotTrack (j)) setSlotOpen (o, false);
     setSlotOpen (tr, true);
     api->SetMediaTrackInfo_Value (home, "B_MAINSEND", 0.0);                    // la piste d'Octopus ne sort plus directement
     slotWanted = k;
+    slotSyncMix();
     return ready() && track == tr;
 }
 
@@ -1137,4 +1148,18 @@ void ReaperBridge::slotsDrop()
     slotWanted = -1;
     if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (-1);
     ready();
+}
+
+void ReaperBridge::slotSyncMix()
+{
+    if (home == nullptr || slotWanted < 0 || api->GetMediaTrackInfo_Value == nullptr || api->SetMediaTrackInfo_Value == nullptr) return;
+    static const char* const prm[] = { "D_VOL", "D_PAN", "D_WIDTH", "B_MUTE", "I_PANMODE", "D_DUALPANL", "D_DUALPANR" };
+    double v[7];
+    for (int i = 0; i < 7; ++i) v[i] = api->GetMediaTrackInfo_Value (home, prm[i]);
+    for (int k = 0; k < 8; ++k)
+        if (auto* tr = slotTrack (k))
+        {
+            for (int i = 0; i < 7; ++i)
+                if (std::abs (api->GetMediaTrackInfo_Value (tr, prm[i]) - v[i]) > 1e-9) api->SetMediaTrackInfo_Value (tr, prm[i], v[i]);
+        }
 }

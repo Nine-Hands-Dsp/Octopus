@@ -71,6 +71,7 @@ public:
     void slotsDrop() override;
     int  slotsPresent() override;
     int  slotActive() const override { return slotWanted; }
+    void slotSyncMix() override;
 
 private:
     struct Api;                               // pointeurs vers les fonctions de l'API de REAPER
