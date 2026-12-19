@@ -1,0 +1,137 @@
+{
+  "canvas": {
+    "width": 3310,
+    "height": 2476,
+    "format": "PNG RGBA 8-bit, sRGB",
+    "transparent": "only the 4 rounded corners (radius 67.81 px)",
+    "note": "The SVG mockups use a viewBox height of 2486.68; the body and this render are 2476 px high. All coordinates are from the top-left, y down, in px."
+  },
+  "light": "45 deg from top-left, static render",
+  "chassis": {
+    "texture": "Octopus_Sombre_v002.png cropped 1:1 at (0,0)",
+    "body_corner_radius": 67.81,
+    "outer_bevel": {
+      "type": "rounded fillet",
+      "size_px": 15
+    },
+    "cutout_ring": {
+      "color": "#000000",
+      "thickness_px": 3,
+      "outer_rect": {
+        "x": 77,
+        "y": 159.87,
+        "w": 3156,
+        "h": 1946,
+        "radius": 18
+      },
+      "edge_highlight": "rounded 4 px lip on the face side of the hole"
+    },
+    "inner_bevel": {
+      "type": "flat 45deg, inverted (slopes into depth)",
+      "size_px": 15,
+      "outer_rect": {
+        "x": 80,
+        "y": 162.87,
+        "w": 3150,
+        "h": 1940,
+        "radius": 15
+      }
+    }
+  },
+  "screen": {
+    "x": 95,
+    "y": 177.87,
+    "w": 3120,
+    "h": 1910,
+    "color": "#000000",
+    "note": "Pure black in the render; place the plug-in UI here."
+  },
+  "footswitches": {
+    "button_sprite_scale": 0.29622,
+    "mockup_hexagon_outer": {
+      "w": 243.5,
+      "h": 210.88,
+      "orientation": "pointy left/right, flat top/bottom"
+    },
+    "items": [
+      {
+        "id": "A",
+        "hex_center": [
+          530,
+          2301.45
+        ],
+        "sprite_top_left": [
+          345,
+          2118
+        ],
+        "sprite_size": [
+          371,
+          371
+        ]
+      },
+      {
+        "id": "B",
+        "hex_center": [
+          1280,
+          2301.45
+        ],
+        "sprite_top_left": [
+          1095,
+          2118
+        ],
+        "sprite_size": [
+          371,
+          371
+        ]
+      },
+      {
+        "id": "C",
+        "hex_center": [
+          2030,
+          2301.45
+        ],
+        "sprite_top_left": [
+          1845,
+          2118
+        ],
+        "sprite_size": [
+          371,
+          371
+        ]
+      },
+      {
+        "id": "D",
+        "hex_center": [
+          2780,
+          2301.45
+        ],
+        "sprite_top_left": [
+          2595,
+          2118
+        ],
+        "sprite_size": [
+          371,
+          371
+        ]
+      }
+    ],
+    "shadow": "cast shadow offset (16,16) px, sigma 11, plus ambient and contact occlusion; baked in layers/03"
+  },
+  "silkscreen": {
+    "ink_color_approx": "#E6E6E0",
+    "opacity": 0.97,
+    "letters": {
+      "font": "Poppins Bold",
+      "size_px": 38,
+      "baseline_y": 2166.28,
+      "centered_on": "hex_center x, using the glyph ink bounds (not the text box)"
+    },
+    "top_logos": "both moved up 5 px vs. Octopus_Logos_v007.svg; letter feet aligned, the '|' of NINE HANDS|DSP hangs lower on purpose"
+  },
+  "layer_stack_bottom_to_top": [
+    "layers/01_chassis_screen.png",
+    "layers/02_silkscreen.png",
+    "layers/03_footswitches_with_shadows.png"
+  ],
+  "layers_note": "All layers are full-canvas 3310x2476 RGBA, straight (non-premultiplied) alpha, normal blend. Stacked they reproduce the final PNG (differences <1/255 apart from invisible RGB values under alpha=0)."
+}

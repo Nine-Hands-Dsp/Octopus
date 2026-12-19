@@ -38,19 +38,20 @@ namespace
     Image loadPng (const void* d, int n) { return ImageFileFormat::loadFrom (d, (size_t) n).convertedToFormat (Image::ARGB); }
 
     // redimensionne une fois (par le timer, jamais dans paint), puis garde en cache tant que la taille ne change pas
+    Image crispRescale (Image im, int w, int h);
     struct ScaledCache
     {
-        Image src, img; float scale = -1.0f;
+        Image src, img; float scale = -1.0f, ppu = kAsset;      // ppu : pixels par unité de l'image d'origine
         void prepare (float s)
         {
             if (std::abs (s - scale) <= 1.0e-4f && img.isValid()) return;
             scale = s;
-            const float k = s / kAsset;
+            const float k = s / ppu;
             const int w = jmax (1, roundToInt ((float) src.getWidth() * k)), h = jmax (1, roundToInt ((float) src.getHeight() * k));
-            img = src.rescaled (w, h, Graphics::highResamplingQuality);
+            img = crispRescale (src, w, h);                    // v1.18.125 : réductions par moitiés (rendu livré en 2,65x)
         }
         const Image& get() const { return img.isValid() ? img : src; }
-        float pixelsPerUnit() const { return img.isValid() ? scale : kAsset; }
+        float pixelsPerUnit() const { return img.isValid() ? scale : ppu; }
     };
 
     // réduction nette d'une grande image : divisions par 2 successives (moyenne de 4 pixels), puis dernier pas en haute qualité
@@ -116,6 +117,7 @@ public:
         bg.src    = loadPng (BinaryData::background_png, BinaryData::background_pngSize);
         fsOff.src = loadPng (BinaryData::fs_off_png, BinaryData::fs_off_pngSize);
         fsOn.src  = loadPng (BinaryData::fs_on_png, BinaryData::fs_on_pngSize);
+        bg.ppu = fsOff.ppu = fsOn.ppu = L::kAssetPx;           // v1.18.125 : boîtier livré en 3310 x 2476
         logoSrc   = loadPng (BinaryData::logo_octopus_blanc_png, BinaryData::logo_octopus_blanc_pngSize);
         tfMedium  = Typeface::createSystemTypefaceFor (BinaryData::PoppinsMedium_ttf, BinaryData::PoppinsMedium_ttfSize);
         tfBold    = Typeface::createSystemTypefaceFor (BinaryData::PoppinsBold_ttf, BinaryData::PoppinsBold_ttfSize);
@@ -257,7 +259,7 @@ public:
 
         for (int f = 0; f < 4; ++f)
         {
-            const auto fr = r (Rectangle<float> (L::fsSprite, L::fsSprite).withCentre ({ L::fsX[f], L::fsY }));
+            const auto fr = r (L::fsSpriteRect (f));            // v1.18.125 : footswitch du rendu livré, à sa place exacte
             if (L::drawFsSprite) g.drawImage (fsOff.get(), fr);
             if (L::drawFsSprite && ledLevel[f] > 0.003f)       // flanc de l'écrou tourné vers la LED
             {
@@ -285,27 +287,27 @@ public:
     // entre B et C  — ı|ı — (accordeur). Traits, lettre et pictogramme forment une seule LED : gris gravé éteint,
     // couleur de l'effet commandé allumé (vert de CHROMA pour l'accordeur).
     static constexpr float kMarkW = 1.4f;                 // épaisseur des traits (unités)
-    static Point<float> markCentre (int k) { return k == 0 ? Point<float> (338.5f, 868.05f) : k == 2 ? Point<float> (906.4f, 868.05f) : Point<float> (624.35f, 868.3f); }
-    static Rectangle<float> comboRect (int k) { const auto c = markCentre (k); return k == 1 ? Rectangle<float> (c.x - 30.0f, c.y - 26.0f, 60.0f, 52.0f) : Rectangle<float> (c.x - 104.0f, c.y - 31.0f, 208.0f, 62.0f); }
-
-    // marquages du plan du 07/11/2026 (design/svg : E.svg, F.svg, Chroma_octo.svg) : contours pleins, repère SVG 1000 x 500
-    // centré en (500, 250), posés à leur place sur la façade (centre et échelle relevés sur le plan)
+    // v1.18.125 : marquages du boîtier livré le 19/12/2026 (contours exacts relevés par tools/make_chassis.py, unités de la façade)
     static const Path& markSvg (int k)
     {
-        static const Path e = Drawable::parseSVGPath ("M 900 360.99 L 563.34 360.99 L 563.34 318.8 L 483.57 318.8 L 483.57 265.6 L 554.1 265.6 L 554.1 230.71 L 483.57 230.71 L 483.57 181.21 L 563.34 181.21 L 563.34 139.01 L 900 139.01 L 900 144.77 L 569.1 144.77 L 569.1 186.97 L 489.33 186.97 L 489.33 224.94 L 559.86 224.94 L 559.86 271.36 L 489.33 271.36 L 489.33 313.03 L 569.1 313.03 L 569.1 355.23 L 900 355.23 Z M 436.66 360.99 L 100 360.99 L 100 355.22 L 430.9 355.22 L 430.9 144.77 L 100 144.77 L 100 139.01 L 436.66 139.01 Z");
-        static const Path f = Drawable::parseSVGPath ("M 900 360.99 L 483.57 360.99 L 483.57 265.6 L 554.1 265.6 L 554.1 230.71 L 483.57 230.71 L 483.57 181.21 L 563.34 181.21 L 563.34 139.01 L 900 139.01 L 900 144.77 L 569.1 144.77 L 569.1 186.97 L 489.33 186.97 L 489.33 224.94 L 559.86 224.94 L 559.86 271.36 L 489.33 271.36 L 489.33 355.23 L 900 355.23 Z M 436.66 360.99 L 100 360.99 L 100 355.23 L 430.9 355.23 L 430.9 144.77 L 100 144.77 L 100 139.01 L 436.66 139.01 Z");
-        static const Path t = Drawable::parseSVGPath ("M492.35,417.71V82.29c0-3.34,2.23-6.36,5.49-7.09c4.72-1.07,8.91,2.42,8.91,6.87v335.87 c0,4.45-4.19,7.94-8.91,6.87C494.58,424.07,492.35,421.05,492.35,417.71z M391.55,341.25V161.48c0-3.34,2.23-6.36,5.49-7.09c4.72-1.07,8.91,2.42,8.91,6.87v180.22 c0,4.45-4.19,7.94-8.91,6.87C393.78,347.61,391.55,344.59,391.55,341.25z M290.75,315.92v-129.1c0-3.34,2.23-6.36,5.49-7.09c4.72-1.07,8.91,2.42,8.91,6.87v129.55 c0,4.45-4.19,7.94-8.91,6.87C292.98,322.27,290.75,319.25,290.75,315.92z M694.85,315.92v-129.1c0-3.34,2.23-6.36,5.49-7.09c4.72-1.07,8.91,2.42,8.91,6.87v129.55 c0,4.45-4.19,7.94-8.91,6.87C697.08,322.28,694.85,319.26,694.85,315.92z M594.05,341.25V161.48c0-3.34,2.23-6.36,5.49-7.09c4.72-1.07,8.91,2.42,8.91,6.87v180.22 c0,4.45-4.19,7.94-8.91,6.87C596.28,347.61,594.05,344.59,594.05,341.25z");
+        static const Path e = Drawable::parseSVGPath (ChassisMarks::kE);
+        static const Path f = Drawable::parseSVGPath (ChassisMarks::kF);
+        static const Path t = Drawable::parseSVGPath (ChassisMarks::kTuner);
         return k == 0 ? e : k == 2 ? f : t;
     }
-    static Point<float> markPos (int k) { return k == 0 ? Point<float> (338.5f, 868.05f) : k == 2 ? Point<float> (906.4f, 868.05f) : Point<float> (624.35f, 868.3f); }
-    static float markScale (int k) { return k == 1 ? 0.1145f : 0.2554f; }
+    static Point<float> markCentre (int k) { return markSvg (k).getBounds().getCentre(); }
+    static Rectangle<float> comboRect (int k)
+    {
+        const auto b = markSvg (k).getBounds();
+        return k == 1 ? Rectangle<float> (jmax (60.0f, b.getWidth() + 8.0f), jmax (52.0f, b.getHeight() + 8.0f)).withCentre (b.getCentre())
+                      : b.expanded (4.0f, 4.0f);
+    }
     // tunerIcon && wordW < 0 : anciens traits de chaque côté du symbole de l'accordeur (plus dessinés)
     Path markPath (int k, bool tunerIcon, float wordW) const
     {
         if (k == 1 && tunerIcon && wordW < 0.0f) return {};
         Path p (markSvg (k));
-        const auto c = markPos (k);
-        p.applyTransform (AffineTransform::translation (-500.0f, -250.0f).scaled (markScale (k)).translated (c).scaled (s));
+        p.applyTransform (AffineTransform::scale (s));
         return p;
     }
 
@@ -619,9 +621,19 @@ private:
         ga.addLineOfText (Font (FontOptions (tfBold).withHeight (L::letterFont * s)), fsLetter (f), 0.0f, 0.0f);
         Path p;
         ga.createPath (p);
-        const auto c = r (c0);
         const auto b = p.getBounds();
-        p.applyTransform (AffineTransform::translation (c.x - b.getCentreX(), c.y - b.getCentreY()));
+        if (f < 4)                                  // v1.18.125 : lettre posée exactement sur l'encre du boîtier livré (même taille, même place)
+        {
+            const auto* t = ChassisMarks::kLetter[f];
+            const auto tb = r (Rectangle<float>::leftTopRightBottom (t[0], t[1], t[2], t[3]));
+            const float k = tb.getHeight() / jmax (1.0f, b.getHeight());
+            p.applyTransform (AffineTransform::translation (-b.getCentreX(), -b.getCentreY()).scaled (k).translated (tb.getCentreX(), tb.getCentreY()));
+        }
+        else
+        {
+            const auto c = r (c0);
+            p.applyTransform (AffineTransform::translation (c.x - b.getCentreX(), c.y - b.getCentreY()));
+        }
         drawLitPath (g, p, lvl, col);
     }
 
@@ -629,15 +641,14 @@ private:
     {
         const auto pb = p.getBounds();
 
-        // gravure : arête claire en bas à droite, ombre en haut à gauche dans le creux
-        g.setColour (Colours::white.withAlpha (0.16f));
-        g.fillPath (p, AffineTransform::translation (0.9f * s, 1.0f * s));
-        g.setColour (Colours::black.withAlpha (0.55f));
-        g.fillPath (p, AffineTransform::translation (-0.6f * s, -0.7f * s));
-        // éteinte : lettre gris clair sérigraphiée, comme sur le visuel du boîtier, à peine teintée de la couleur du footswitch
-        g.setGradientFill (ColourGradient (Colour (0xffbcc2cc).interpolatedWith (col, 0.10f), 0.0f, pb.getY(),
-                                           Colour (0xff9aa1ad).interpolatedWith (col, 0.07f), 0.0f, pb.getBottom(), false));
-        g.fillPath (p);
+        // v1.18.125 : éteinte = sérigraphie du boîtier livré (encre claire mate, plus claire vers la lumière en haut à gauche)
+        {
+            using namespace ChassisMarks;
+            const auto ink = [] (const float* v) { return Colour::fromFloatRGBA (v[0] / 255.0f, v[1] / 255.0f, v[2] / 255.0f, kInkAlpha); };
+            g.setGradientFill (ColourGradient (ink (kInk0), r (Point<float> (kInk0[3], kInk0[4])), ink (kInk1), r (Point<float> (kInk1[3], kInk1[4])), false));
+            g.fillPath (p);
+        }
+        ignoreUnused (pb);
         if (lvl <= 0.003f) return;
 
         // seule la lettre s'éclaire : verre teinté rétroéclairé, intensité modérée, très léger débord lumineux sur son contour
@@ -1838,8 +1849,7 @@ private:
     {
         const auto glass = r (L::glass);
         Graphics::ScopedSaveState ss (g);
-        Path clip; clip.addRoundedRectangle (glass, L::glassRadius * s);
-        g.reduceClipRegion (clip);
+        g.reduceClipRegion (glass.getSmallestIntegerContainer());     // v1.18.125 : écran à coins vifs (boîtier livré)
         g.setColour (kScreenBlack);                                                 // fond noir uni (v1.17.0 : plus de dégradé)
         g.fillRect (glass);
 
@@ -1859,9 +1869,7 @@ private:
             if (semiOpen) drawSemiDrum (g);
         }
 
-        // bord de la vitre (plus de reflet en biais : fond uni)
-        g.setColour (Colours::white.withAlpha (0.05f));
-        g.drawRoundedRectangle (glass.reduced (0.5f), L::glassRadius * s, 1.0f);
+        // v1.18.125 : plus de liseré dessiné, le boîtier livré a sa découpe noire et son biseau autour de l'écran
     }
 
     void drawHeader (Graphics& g)
