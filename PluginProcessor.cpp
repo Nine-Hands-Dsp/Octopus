@@ -45,7 +45,6 @@ OctopusProcessor::OctopusProcessor (bool demoChain)
     tunerBuf.assign ((size_t) tunerFifo.getTotalSize(), 0.0f);
     tuner.prepare (sampleRate);
     engine = std::make_unique<OctopusEngine> (*host);
-    engine->reserveOn = OctoSettings::pluginReserve();        // v1.18.112
     // v1.18.113 : son coupé (fondu de 4 ms) le temps d'un changement de preset qui touche aux plugins, puis rétabli
     // (20 ms de silence pour laisser les plugins se poser, fondu de 30 ms)
     engine->onQuiet = [this] (bool on)

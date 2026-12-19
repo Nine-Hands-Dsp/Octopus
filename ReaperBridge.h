@@ -60,10 +60,7 @@ public:
     bool getFxState (int index, juce::String& key, juce::String& data) override;
     bool setFxState (int index, const juce::String& key, const juce::String& data) override;
     juce::Array<InstalledFx> installed() override;
-    bool parkFx (int index) override;
-    bool unparkFx (const juce::String& guid, int at) override;
-    void dropParked (const juce::String& guid) override;
-    void parkedList (juce::StringArray& guids, juce::StringArray& names) override;
+    void dropLegacyCache() override;
     bool slotsAvailable() override;
     bool slotBuild (int slot, const juce::String& label, const juce::StringArray& entries, int selfPos, juce::String& error) override;
     bool slotActivate (int slot) override;
@@ -97,7 +94,7 @@ private:
     bool undoMuted = false;
     bool namedBig (int raw, const char* key, juce::String& out);
     int lastStateSize = 0;
-    void* cacheTrack (bool create);                     // v1.18.112 : piste cachée de la réserve de plugins
+    void* cacheTrack();                                 // piste cachée de l'ancienne réserve de plugins (1.18.112)
     juce::String guidOf (void* tr, int raw);
     int findGuid (void* tr, const juce::String& guid);
     // v1.18.118 : presets pré-chargés

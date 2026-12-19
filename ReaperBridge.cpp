@@ -857,83 +857,28 @@ int ReaperBridge::findGuid (void* tr, const juce::String& guid)
     return -1;
 }
 
-// piste de la réserve : une par Octopus (nommée d'après l'identifiant de cet Octopus), cachée, muette, sans envoi au
-// master ; ses plugins sont coupés (REAPER ne les calcule pas) mais restent chargés
-void* ReaperBridge::cacheTrack (bool create)
+// v1.18.120 : piste cachée de l'ancienne réserve de plugins (1.18.112-1.18.119), une par Octopus
+void* ReaperBridge::cacheTrack()
 {
-    if (! ready() || ! api->presets() || api->GetSetMediaTrackInfo_String == nullptr || selfRaw < 0) return nullptr;
-    const auto self = guidOf (track, selfRaw | chainFlag);
-    if (self.isEmpty()) return nullptr;
-    const auto name = "Octopus cache " + self;
+    if (! ready() || ! api->presets() || api->GetSetMediaTrackInfo_String == nullptr || selfGuid.isEmpty()) return nullptr;
+    const auto name = "Octopus cache " + selfGuid;
     const int n = api->CountTracks (project);
     for (int t = 0; t < n; ++t)
     {
         auto* tr = api->GetTrack (project, t);
         char buf[256] = {};
-        if (tr != nullptr && tr != track && api->GetSetMediaTrackInfo_String (tr, "P_NAME", buf, false) && name == utf8 (buf)) return tr;
+        if (tr != nullptr && tr != home && api->GetSetMediaTrackInfo_String (tr, "P_NAME", buf, false) && name == utf8 (buf)) return tr;
     }
-    if (! create) return nullptr;
-    if (api->InsertTrackInProject != nullptr) api->InsertTrackInProject (project, n, 0);
-    else api->InsertTrackAtIndex (n, false);
-    auto* tr = api->GetTrack (project, n);
-    if (tr == nullptr || tr == track) return nullptr;
-    juce::HeapBlock<char> nb ((size_t) name.getNumBytesAsUTF8() + 1);
-    std::strcpy (nb.get(), name.toRawUTF8());
-    api->GetSetMediaTrackInfo_String (tr, "P_NAME", nb.get(), true);
-    if (api->SetMediaTrackInfo_Value != nullptr)
-        for (auto* p : { "B_SHOWINTCP", "B_SHOWINMIXER", "B_MAINSEND" }) api->SetMediaTrackInfo_Value (tr, p, 0.0);
-    if (api->SetMediaTrackInfo_Value != nullptr) api->SetMediaTrackInfo_Value (tr, "B_MUTE", 1.0);
-    return tr;
+    return nullptr;
 }
 
-bool ReaperBridge::parkFx (int i)
+void ReaperBridge::dropLegacyCache()
 {
-    if (! validIndex (i) || i == selfRaw) return false;
-    auto* cache = cacheTrack (true);
-    if (cache == nullptr) return false;
-    const int raw = i | chainFlag;
-    const auto guid = guidOf (track, raw);
-    if (api->TrackFX_GetOpen != nullptr && api->TrackFX_GetOpen (track, raw)) api->TrackFX_Show (track, raw, 2);   // fenêtre fermée
-    const int at = api->TrackFX_GetCount (cache);
-    api->TrackFX_CopyToTrack (track, raw, cache, at, true);
-    if (i < selfRaw) --selfRaw;
-    const int k = findGuid (cache, guid);
-    if (k < 0) { relocate(); return false; }
-    api->TrackFX_SetEnabled (cache, k, false);                    // réserve : aucun calcul
-    return true;
-}
-
-bool ReaperBridge::unparkFx (const juce::String& guid, int at)
-{
-    auto* cache = cacheTrack (false);
-    const int k = findGuid (cache, guid);
-    if (k < 0 || ! ready()) return false;
-    at = juce::jlimit (0, count(), at);
-    api->TrackFX_CopyToTrack (cache, k, track, at | chainFlag, true);
-    if (at <= selfRaw) ++selfRaw;
-    relocate();
-    return true;
-}
-
-void ReaperBridge::dropParked (const juce::String& guid)
-{
-    auto* cache = cacheTrack (false);
-    const int k = findGuid (cache, guid);
-    if (k >= 0) api->TrackFX_Delete (cache, k);
-}
-
-void ReaperBridge::parkedList (juce::StringArray& guids, juce::StringArray& names)
-{
-    guids.clear(); names.clear();
-    auto* cache = cacheTrack (false);
-    if (cache == nullptr) return;
-    const int n = api->TrackFX_GetCount (cache);
-    for (int k = 0; k < n; ++k)
+    if (auto* c = cacheTrack())
     {
-        char buf[1024] = {};
-        if (! (api->TrackFX_GetNamedConfigParm != nullptr && api->TrackFX_GetNamedConfigParm (cache, k, "fx_name", buf, (int) sizeof (buf))))
-            api->TrackFX_GetFXName (cache, k, buf, (int) sizeof (buf));
-        guids.add (guidOf (cache, k)); names.add (utf8 (buf));
+        if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (1);
+        api->DeleteTrack (c);
+        if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (-1);
     }
 }
 

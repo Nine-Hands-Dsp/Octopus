@@ -1,5 +1,11 @@
 # Octopus — changelog
 
+## 1.18.120 (19 déc. 2026)
+- Réserve de plugins (1.18.112, « Keep removed plug-ins loaded ») supprimée : les presets pré-chargés la remplacent (changement instantané sans déplacer de plugins entre pistes, cause du son étrange de la 1.18.112). Menu Preset switching simplifié. La piste cachée « Octopus cache » qu'un projet aurait gardée de cette réserve est supprimée à l'ouverture (seulement celle de cet Octopus).
+- Presets pré-chargés : plus de relecture des réglages des plugins 1,5 s après chaque changement de preset (inutile dans ce mode : chaque preset a déjà sa piste).
+- Mode normal inchangé (toujours utilisé sans pré-chargement, pour activer / désactiver l'option, dans les effets d'entrée ou quand la piste d'Octopus est un dossier).
+- Tests du simulateur REAPER : tests de la réserve retirés ; ajoutés : aucun réglage relu en mode pré-chargé, piste de l'ancienne réserve supprimée (celle d'un autre Octopus gardée).
+
 ## 1.18.119 (19 déc. 2026)
 - Presets pré-chargés : même niveau de sortie qu'avant. L'envoi vers la piste du preset partait après le fader de la piste d'Octopus : le fader (et le pan) agissaient avant la chaîne, sur l'entrée d'Ampire (un fader au-dessus de 0 dB poussait l'ampli, plus de gain en sortie), et le pan était appliqué deux fois. L'envoi part maintenant avant le fader, et le volume, le pan, la largeur et le mute de la piste d'Octopus sont recopiés en continu sur les pistes des presets : ils agissent après la chaîne, une seule fois, comme sans pré-chargement. Les pistes créées par la 1.18.118 sont corrigées d'elles-mêmes.
 - Tests du simulateur REAPER : envoi avant le fader, fader / pan recopiés sur la piste du preset joué.
