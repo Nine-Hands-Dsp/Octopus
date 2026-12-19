@@ -1,5 +1,12 @@
 # Octopus — changelog
 
+## 1.18.125 (19 déc. 2026)
+- Nouveau boîtier d'après le rendu livré (3310 x 2476, lumière à 45° en haut à gauche) : façade texturée, biseaux, découpe noire de 3 px et écran à coins vifs, logos OCTOPUS et NINE HANDS | DSP, footswitchs inox avec leurs ombres. Le fond est intégré en pleine résolution (2,65 pixels par unité au lieu de 2) et réduit par moitiés successives : net jusqu'à 100 % sur écran HiDPI.
+- L'interface est posée exactement dans la zone d'écran du boîtier (coins vifs, plus de liseré dessiné).
+- Lettres A-D et marquages E, F et accordeur : contours vectoriels relevés au dixième de pixel sur la sérigraphie livrée, même encre (plus claire vers la lumière). Ils s'allument toujours dans la couleur de l'effet.
+- Footswitchs à leur place exacte du rendu ; anneau lumineux recalé dans la gorge noire du nouveau footswitch, reflet de la lettre sur l'écrou refait à partir du nouveau footswitch.
+- Fichiers livrés gardés dans design/handoff_v1 ; tools/make_chassis.py refait background.png, fs_off.png, fs_on.png et ChassisMarks.h.
+
 ## 1.18.124 (19 déc. 2026)
 - Nuancier : le code couleur (#RRGGBB) est modifiable. Clic sur la case de l'aperçu, saisie ou collage d'un code (avec ou sans #, 6 chiffres ou forme courte #F80), appliqué en direct dès 6 chiffres ; Entrée ou clic ailleurs valide, Échap annule. Un code invalide est ignoré et le code de la couleur en cours revient.
 - Le code tapé est appliqué exactement (plus d'écart d'arrondi en passant par teinte / saturation / luminosité).
