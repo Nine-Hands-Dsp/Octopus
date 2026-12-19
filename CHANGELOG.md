@@ -1,5 +1,9 @@
 # Octopus — changelog
 
+## 1.18.126 (19 déc. 2026)
+- Halos des lettres A-D, des marquages E / F / accordeur et des anneaux des footswitchs deux fois moins larges (7 unités autour des lettres et marquages au lieu de 14, 5 de part et d'autre des anneaux au lieu de 10).
+- Fondu des halos beaucoup plus doux : plat près du tracé puis extinction progressive sans marche, pente nulle au bord (traits emboîtés fins dont les opacités suivent une courbe en S).
+
 ## 1.18.125 (19 déc. 2026)
 - Nouveau boîtier d'après le rendu livré (3310 x 2476, lumière à 45° en haut à gauche) : façade texturée, biseaux, découpe noire de 3 px et écran à coins vifs, logos OCTOPUS et NINE HANDS | DSP, footswitchs inox avec leurs ombres. Le fond est intégré en pleine résolution (2,65 pixels par unité au lieu de 2) et réduit par moitiés successives : net jusqu'à 100 % sur écran HiDPI.
 - L'interface est posée exactement dans la zone d'écran du boîtier (coins vifs, plus de liseré dessiné).

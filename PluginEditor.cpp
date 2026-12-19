@@ -655,11 +655,8 @@ private:
         const float k = lvl;
         // halo discret qui épouse la forme de la lettre (contours de plus en plus larges et transparents)
         const float h = (float) (halo >= 0 ? halo : haloPc) / 100.0f;   // opacité du halo réglée par l'utilisateur (GLOW)
-        for (float wdt = 28.0f; wdt > 5.0f && h > 0.0f; wdt -= 2.5f)
-        {
-            g.setColour (col.withAlpha (jmin (1.0f, 0.024f * lvl * h)));
-            g.strokePath (p, PathStrokeType (wdt * s, PathStrokeType::curved, PathStrokeType::rounded));
-        }
+        // v1.18.126 : halo deux fois moins large (7 unités au lieu de 14 autour du tracé) et fondu bien plus doux
+        if (h > 0.0f) softGlow (g, p, col, 0.34f * lvl * h, 7.0f, 1.0f, PathStrokeType::curved, PathStrokeType::rounded);
         g.setColour (col.withAlpha (jmin (1.0f, 0.06f * lvl * h)));
         g.strokePath (p, PathStrokeType (3.4f * s, PathStrokeType::curved, PathStrokeType::rounded));
         g.setColour (col.withAlpha (jmin (1.0f, 0.16f * lvl * jmax (h, 0.5f))));
@@ -668,6 +665,30 @@ private:
                              col.withMultipliedBrightness (0.95f).withAlpha (k), 0.0f, pb.getBottom(), false);
         g.setGradientFill (body);
         g.fillPath (p);
+    }
+
+    // halo autour d'un tracé : traits emboîtés de plus en plus fins, opacités calculées pour que la lumière cumulée suive
+    // peak x (1 - smoothstep (d / R)) (d = distance au tracé, R = portée en unités) : plat près du tracé, aucune marche,
+    // pente nulle au bord du halo (il s'éteint en douceur)
+    void softGlow (Graphics& g, const Path& p, Colour col, float peak, float R, float inner,
+                   PathStrokeType::JointStyle js, PathStrokeType::EndCapStyle cs)
+    {
+        if (peak <= 0.0f || R <= inner) return;
+        peak = jmin (0.95f, peak);
+        const int n = jlimit (8, 40, roundToInt ((R - inner) / 0.25f));
+        const float dh = (R - inner) / (float) n;
+        float prev = 0.0f;                                      // opacité cumulée des traits déjà posés
+        for (int j = 0; j < n; ++j)
+        {
+            const float hOut = R - (float) j * dh, hMid = hOut - dh * 0.5f;   // demi-largeur du trait, milieu de la bande qu'il ajoute
+            const float u = hMid / R;
+            const float want = peak * (1.0f - u * u * (3.0f - 2.0f * u));
+            const float a = jlimit (0.0f, 1.0f, 1.0f - (1.0f - want) / jmax (1.0e-4f, 1.0f - prev));
+            prev = want;
+            if (a < 0.001f) continue;
+            g.setColour (col.withAlpha (a));
+            g.strokePath (p, PathStrokeType (2.0f * hOut * s, js, cs));
+        }
     }
 
     // ------------------------------------------------------------ anneau lumineux autour du footswitch (comme la Phase 90)
@@ -682,12 +703,9 @@ private:
         Path ring;
         ring.addEllipse (c.x - rx, c.y - ry, rx * 2.0f, ry * 2.0f);
         const float gk = (float) haloPc / 100.0f;                         // glow commun (lettres + anneaux) : ne dose que le halo
-        const float hk = L::ringRx[f] / 33.2f;                            // halo de la règle des pédales : traits de 20 à 3 x (rayon / 33,2)
-        for (float hw = 20.0f; hw >= 3.0f; hw -= 1.5f)                   // de plus en plus larges et transparents, 0,075 x Glow x niveau
-        {
-            g.setColour (col.withAlpha (0.075f * lvl * gk));
-            g.strokePath (ring, PathStrokeType (hw * hk * s));
-        }
+        const float hk = L::ringRx[f] / 33.2f;
+        // v1.18.126 : halo deux fois moins large (5 unités de part et d'autre de l'anneau au lieu de 10) et fondu bien plus doux
+        if (gk > 0.0f) softGlow (g, ring, col, 0.607f * lvl * gk, 5.0f * hk, 0.75f * hk, PathStrokeType::mitered, PathStrokeType::butt);
         g.setColour (col.withAlpha (0.85f * lvl));
         g.strokePath (ring, PathStrokeType (wdt));
         g.setColour (col.interpolatedWith (Colours::white, 0.55f).withAlpha (0.9f * lvl));   // cœur du diffuseur
