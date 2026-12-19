@@ -1,5 +1,9 @@
 # Octopus — changelog
 
+## 1.18.124 (19 déc. 2026)
+- Nuancier : le code couleur (#RRGGBB) est modifiable. Clic sur la case de l'aperçu, saisie ou collage d'un code (avec ou sans #, 6 chiffres ou forme courte #F80), appliqué en direct dès 6 chiffres ; Entrée ou clic ailleurs valide, Échap annule. Un code invalide est ignoré et le code de la couleur en cours revient.
+- Le code tapé est appliqué exactement (plus d'écart d'arrondi en passant par teinte / saturation / luminosité).
+
 ## 1.18.123 (19 déc. 2026)
 - En-tête : le bord de l'anneau du mini accordeur est à la même distance du séparateur de la bank que PRESET de l'autre côté (même écart que tous les éléments de l'en-tête). Les flèches d'accordage (note trop haute / trop basse) passent à gauche de l'anneau.
 
