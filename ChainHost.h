@@ -116,6 +116,7 @@ public:
     virtual void slotsDrop() {}                                             // emplacements supprimés, retour à la piste d'Octopus
     virtual int  slotsPresent() { return 0; }                               // emplacements existants (bit k = emplacement k)
     virtual int  slotActive() const { return -1; }
+    virtual void slotSyncMix() {}                                           // v1.18.119 : fader / pan / mute de la piste d'Octopus recopiés
 
     // presets du plugin : probe = lire aussi les noms (REAPER ne donne que le nombre : chaque preset est chargé
     // un instant puis l'état exact du plugin est rétabli)

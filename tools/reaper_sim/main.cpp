@@ -218,7 +218,7 @@ namespace api
         if (k == "IP_TRACKNUMBER") { for (size_t i = 0; i < gTracks.size(); ++i) if (gTracks[i].get() == t) return (double) i + 1; return 0.0; }
         auto it = T (t)->info.find (k);
         if (it != T (t)->info.end()) return it->second;
-        return (k == "I_FXEN" || k == "B_MAINSEND" || k == "B_SHOWINTCP" || k == "B_SHOWINMIXER") ? 1.0 : 0.0;
+        return (k == "I_FXEN" || k == "B_MAINSEND" || k == "B_SHOWINTCP" || k == "B_SHOWINMIXER" || k == "D_VOL" || k == "D_WIDTH") ? 1.0 : 0.0;
     }
     // v1.18.118 : envois entre pistes
     int CreateTrackSend (void* t, void* d) { T (t)->sends.push_back ({ T (d), {} }); return (int) T (t)->sends.size() - 1; }
@@ -987,6 +987,14 @@ int main()
         check (okOn && tr.fx.size() == 1 && tr.fx[0].token != nullptr && slotOf (0) != nullptr && slotOf (0)->info["B_SHOWINTCP"] == 0.0
                && slotOf (0)->nchan == 8 && heard() == "Doorn Pipeline" && eng.blocks().size() == 2 && eng.preloadOn(),
                "presets pré-chargés : 9A sur sa piste cachée, Octopus seul sur la sienne, on entend : " + heard());
+        // v1.18.119 : envoi avant le fader ; fader / pan / mute de la piste d'Octopus recopiés sur la piste du preset
+        tr.info["D_VOL"] = 1.8; tr.info["D_PAN"] = -0.25; tr.info["B_MUTE"] = 0.0;
+        for (int t = 0; t < 6; ++t) eng.tick();
+        {
+            auto* s0 = sendTo (slotOf (0));
+            check (s0 != nullptr && s0->v["I_SENDMODE"] == 3.0 && slotOf (0)->info["D_VOL"] == 1.8 && slotOf (0)->info["D_PAN"] == -0.25,
+                   "fader et pan de la piste d'Octopus appliqués après la chaîne (piste du preset), envoi avant le fader");
+        }
         for (int t = 0; t < 200; ++t) eng.tick();
         int built = 0; for (int k = 0; k < 6; ++k) built += slotOf (k) != nullptr ? 1 : 0;
         check (built == 6 && slotOf (1)->fx.size() == 4 && slotOf (2)->fx.size() == 1 && ! on (slotOf (1), "I_FXEN"),
@@ -996,6 +1004,8 @@ int main()
         gStateSets = 0;
         eng.load (49);
         const auto msg = eng.message();
+        check (slotOf (1)->info["D_VOL"] == 1.8 && sendTo (slotOf (1))->v["I_SENDMODE"] == 3.0, "9B : même fader / pan que la piste d'Octopus");
+        tr.info.erase ("D_VOL"); tr.info.erase ("D_PAN");
         check (heard() == "CHROMA ReaEQ(off) Holyverb" && gStateSets == 0 && gTracks.size() == nTracks && serials() == before && msg.contains ("preloaded"),
                "9A -> 9B : aucun plugin chargé ni réglé, on entend " + heard() + " (" + msg + ")");
         auto* a = slotOf (0);
