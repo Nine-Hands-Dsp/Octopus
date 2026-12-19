@@ -732,6 +732,29 @@ int main (int argc, char** argv)
             }
         pump (6);
         shot ("octopus_colour_picker_preset");
+        // v1.18.124 : code hexadécimal modifiable
+        for (auto* c : ed->getChildren())
+            if (auto* l = dynamic_cast<OctoPickerLayer*> (c))
+            {
+                auto& pk = l->colourPicker();
+                juce::Colour got;
+                pk.onChange = [&got] (juce::Colour c2) { got = c2; };
+                pk.hex.grabKeyboardFocus();
+                pk.hex.setText ("#4D00FF", true);              // frappe : appliqué dès 6 chiffres
+                pump (2);                                      // notification de frappe asynchrone
+                check (pk.colour().getARGB() == 0xff4d00ff && got.getARGB() == 0xff4d00ff, "code #4D00FF tapé : couleur appliquée exactement");
+                pk.hex.setText ("2ec4b6", true);
+                pk.commitHex();
+                check (pk.colour().getARGB() == 0xff2ec4b6 && pk.hex.getText() == "#2EC4B6", "code sans # validé, réécrit en #2EC4B6");
+                pk.hex.setText ("#F80", true); pk.commitHex();
+                check (pk.colour().getARGB() == 0xffff8800, "code court #F80 = #FF8800");
+                pk.hex.setText ("#12", true); pk.commitHex();
+                check (pk.colour().getARGB() == 0xffff8800 && pk.hex.getText() == "#FF8800", "code invalide : la couleur reste, le code revient");
+                pk.hex.grabKeyboardFocus(); pk.hex.setText ("#4D00FF", true);
+                pump (2);
+                shot ("octopus_colour_picker_hex");
+                pk.commitHex();
+            }
         for (auto* c : ed->getChildren()) if (auto* l = dynamic_cast<OctoPickerLayer*> (c)) l->dismiss();
         pump (6);
         e.setPresetColour (2, 0); e.setPresetColour (6, 0);

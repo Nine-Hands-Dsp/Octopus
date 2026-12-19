@@ -14,7 +14,28 @@ public:
     {
         setHsv (start);
         setSize (juce::roundToInt (kW * k), juce::roundToInt (kH * k));
+        // v1.18.124 : code hexadécimal modifiable (clic sur la case de l'aperçu, saisie ou collage, Entrée / Échap)
+        hex.setMultiLine (false);
+        hex.setJustification (juce::Justification::centred);
+        hex.setInputRestrictions (7, "#0123456789abcdefABCDEF");
+        hex.setSelectAllWhenFocused (true);
+        hex.setIndents (0, 0);
+        hex.setBorder ({});
+        hex.setColour (juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
+        hex.setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+        hex.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
+        hex.setColour (juce::TextEditor::highlightColourId, juce::Colours::white.withAlpha (0.3f));
+        hex.setFont (juce::Font (juce::FontOptions (12.5f * k, juce::Font::bold)));
+        hex.setMouseCursor (juce::MouseCursor::IBeamCursor);
+        hex.onTextChange = [this] { juce::Colour c; if (parseHex (hex.getText(), c, true)) { setHsv (c); changedKeepText(); } };
+        hex.onReturnKey  = [this] { commitHex(); };
+        hex.onFocusLost  = [this] { commitHex(); };
+        hex.onEscapeKey  = [this] { setHsv (beforeEdit); changedKeepText(); syncHex(); hex.giveAwayKeyboardFocus(); };
+        addAndMakeVisible (hex);
+        syncHex();
     }
+
+    void resized() override { hex.setBounds (R (14, 264, 92, 34).reduced (4.0f * k, 7.0f * k).toNearestInt()); }
 
     std::function<void (juce::Colour)> onChange;
     std::function<void()> onDefault;
@@ -23,7 +44,7 @@ public:
     void setGlow (int pc) { glow = juce::jlimit (0.0f, 1.0f, (float) pc / 200.0f); repaint(); }
 
     void setUserForTest (const juce::Array<juce::uint32>& u, int hover) { user = u; hoverUser = hover; repaint(); }
-    juce::Colour colour() const { return juce::Colour::fromHSV (hue, sat, bri, 1.0f); }
+    juce::Colour colour() const { return useExact ? exact : juce::Colour::fromHSV (hue, sat, bri, 1.0f); }   // code saisi / couleur choisie : valeur exacte
 
     void paint (juce::Graphics& g) override
     {
@@ -134,15 +155,19 @@ public:
         g.fillRoundedRectangle (pv, 6.0f * k);
         g.setColour (Colours::white.withAlpha (0.2f));
         g.drawRoundedRectangle (pv, 6.0f * k, 1.0f);
-        g.setColour (colour().getPerceivedBrightness() > 0.6f ? Colours::black : Colours::white);
-        g.setFont (FontOptions (12.5f * k, Font::bold));
-        g.drawText ("#" + colour().toDisplayString (false), pv, Justification::centred);
+        // le code est le champ « hex » posé sur la case (cliquable, modifiable) ; liseré plus clair quand on le modifie
+        if (hex.hasKeyboardFocus (true))
+        {
+            g.setColour (Colours::white.withAlpha (0.85f));
+            g.drawRoundedRectangle (pv.reduced (1.0f * k), 5.0f * k, 1.4f * k);
+        }
         if (hasDefault) button (g, defaultRect(), "DEFAULT", false);
         button (g, okRect(), "OK", true);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (hex.hasKeyboardFocus (true)) commitHex();
         const auto p = e.position / k;
         drag = -1;
         for (int i = 0; i < kNumQuick; ++i)
@@ -179,6 +204,7 @@ public:
             repaint();
             return;
         }
+        useExact = false;
         if (drag == 0) hue = juce::jmin (v, 0.9999f); else if (drag == 1) sat = v; else bri = v;
         changed();
     }
@@ -190,7 +216,8 @@ private:
                                                        0xffff7a2e, 0xffff4040, 0xffff5fb4, 0xffb07aff, 0xfff2f4f8 };
     juce::String title;
     float k = 1.0f, hue = 0.0f, sat = 1.0f, bri = 1.0f, glow = 0.5f;
-    bool hasDefault = false;
+    bool hasDefault = false, useExact = false;
+    juce::Colour exact;
     int drag = -1, hoverUser = -1;
     juce::Array<juce::uint32> user = OctoSettings::userColours();
 
@@ -221,8 +248,54 @@ private:
         c.getHSB (h, s, v);
         if (s > 0.001f) hue = h;                       // gris : on garde la teinte en cours
         sat = s; bri = v;
+        exact = c.withAlpha (1.0f); useExact = true;
     }
-    void changed() { if (onChange) onChange (colour()); repaint(); }
+    void changed() { if (onChange) onChange (colour()); syncHex(); repaint(); }
+    void changedKeepText() { if (onChange) onChange (colour()); hexColours(); repaint(); }
+
+public:                                                   // public : piloté par l'outil de rendu (tests)
+    juce::TextEditor hex;
+    juce::Colour beforeEdit;
+    bool hexFocused = false;
+
+    // « #4D00FF », « 4d00ff », « #40F » (3 chiffres) ; strict = 6 chiffres seulement (pendant la frappe)
+    static bool parseHex (juce::String t, juce::Colour& out, bool strict)
+    {
+        t = t.trim().removeCharacters ("#");
+        if (! t.containsOnly ("0123456789abcdefABCDEF")) return false;
+        if (t.length() == 3 && ! strict) t = juce::String::charToString (t[0]) + t[0] + t[1] + t[1] + t[2] + t[2];
+        if (t.length() != 6) return false;
+        out = juce::Colour ((juce::uint32) (0xff000000u | (juce::uint32) t.getHexValue32()));
+        return true;
+    }
+    void hexColours()
+    {
+        const auto ink = colour().getPerceivedBrightness() > 0.6f ? juce::Colours::black : juce::Colours::white;
+        hex.setColour (juce::TextEditor::textColourId, ink);
+        hex.setColour (juce::CaretComponent::caretColourId, ink);
+        hex.applyColourToAllText (ink, true);
+    }
+    void syncHex()
+    {
+        hexColours();
+        hex.setText ("#" + colour().toDisplayString (false), juce::dontSendNotification);
+    }
+    void commitHex()
+    {
+        juce::Colour c;
+        if (parseHex (hex.getText(), c, false)) { setHsv (c); changed(); }
+        else syncHex();                                   // code invalide : on remet celui de la couleur en cours
+        if (hex.hasKeyboardFocus (true)) hex.giveAwayKeyboardFocus();
+        repaint();
+    }
+    void focusOfChildComponentChanged (juce::Component::FocusChangeType) override
+    {
+        const bool f = hex.hasKeyboardFocus (true);
+        if (f && ! hexFocused) beforeEdit = colour();
+        hexFocused = f;
+        repaint();
+    }
+private:
     void close() { if (onClose) onClose(); }
 };
 
