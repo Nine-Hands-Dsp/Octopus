@@ -304,7 +304,7 @@ private:
     bool needsFill (int idx);
     // v1.18.118 : presets pré-chargés
     bool preload = true, preloadInit = false;           // v1.18.121 : mode par défaut de toute nouvelle instance
-    int slotBank = -1, preloadWait = 0, buildTick = 0;
+    int slotBank = -1, preloadWait = 0, buildTick = 0, preloadTries = 0;
     juce::String slotSig[kSlots];                       // preset de chaque piste cachée au moment de sa construction
     double slotLeft[kSlots] {};                         // quand elle a cessé d'être jouée (queues en cours), 0 = rien à faire
     static constexpr double kSpillMs = 6000.0;          // durée laissée aux queues de l'ancien preset

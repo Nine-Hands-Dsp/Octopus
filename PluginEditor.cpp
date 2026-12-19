@@ -1673,7 +1673,7 @@ private:
     // en-tête épuré (v1.13) : sans cadres ; à droite, séparateurs fins entre BANK, PRESET / STOMP et SAVE / BANKS
     static constexpr float kHG = 16.0f;                                               // écart entre les éléments
     static constexpr float kBadge = 41.0f, kNameX = kHdrGap + kBadge + 16.0f;
-    // v1.18.121 : en-tête  [mini CHROMA] | < BANK 01 > | PRESET  STOMP  STUDIO | SAVE  BANKS
+    // v1.18.122 : en-tête  [mini CHROMA] | < BANK 01 > | PRESET  STOMP | STUDIO | SAVE  BANKS
     // < BANK 01 > au milieu de l'écran ; BANKS garde sa place au bord droit. Entre les deux, le même écart G entre tout ce
     // qui se voit (chevron, séparateurs, textes, icônes), calculé sur la largeur réelle des textes (police et espacement
     // des lettres inchangés). À gauche de la bank : même écart jusqu'au séparateur, puis jusqu'à la zone du mini CHROMA
@@ -1681,7 +1681,7 @@ private:
     Font tabFont() const  { return font (tfBold, 15.4f).withExtraKerningFactor (0.14f); }   // PRESET / STOMP / STUDIO / BANK
     Font iconFont() const { return font (tfBold, 15.4f).withExtraKerningFactor (0.1f); }    // SAVE / BANKS (avec icône)
     static constexpr float kIconW = 15.0f, kIconGap = 7.0f, kChevIn = 10.0f;               // chevron : 4 de large au centre de sa case de 24
-    struct HdrLayout { float gap, chromaX, sep1, prevX, textX, nextX, sep2, presetX, presetW, stompX, stompW, studioX, studioW, sep3, saveX, saveW, banksX, banksW; };
+    struct HdrLayout { float gap, chromaX, sep1, prevX, textX, nextX, sep2, presetX, presetW, stompX, stompW, sepS, studioX, studioW, sep3, saveX, saveW, banksX, banksW; };
     mutable HdrLayout hdrCache {};
     mutable float hdrCacheS = -1.0f;
     const HdrLayout& hdr() const
@@ -1693,10 +1693,10 @@ private:
         h.prevX = kSW * 0.5f - 65.0f; h.textX = h.prevX + 24.0f; h.nextX = h.textX + 82.0f;          // groupe de 24 + 82 + 24 centré
         const float l0 = h.nextX + 24.0f - kChevIn;                                                 // bord droit du chevron >
         const float r0 = kSW - kHdrGap - 41.0f + wBanks * 0.5f;                                     // bord droit de BANKS (inchangé)
-        h.gap = jmax (8.0f, (r0 - l0 - (2.0f + tP + tS + tU + wSave + wBanks)) / 7.0f);
+        h.gap = jmax (8.0f, (r0 - l0 - (3.0f + tP + tS + tU + wSave + wBanks)) / 8.0f);
         float x = l0 + h.gap;
         auto put = [&] (float w, float& at) { at = x; x += w + h.gap; };
-        put (1.0f, h.sep2); put (tP, h.presetX); put (tS, h.stompX); put (tU, h.studioX); put (1.0f, h.sep3);
+        put (1.0f, h.sep2); put (tP, h.presetX); put (tS, h.stompX); put (1.0f, h.sepS); put (tU, h.studioX); put (1.0f, h.sep3);
         put (wSave, h.saveX); put (wBanks, h.banksX);
         h.presetW = tP; h.stompW = tS; h.studioW = tU; h.saveW = wSave; h.banksW = wBanks;
         h.sep1 = h.prevX + kChevIn - h.gap - 1.0f;
@@ -1902,7 +1902,7 @@ private:
         g.drawText (sub, S (Rectangle<float> (kNameX, kHeaderH * 0.5f + 1.0f, headerNameRect().getWidth(), 20.0f)), Justification::centredLeft, true);
 
         // séparateurs fins
-        for (float x : { hdr().sep1, hdr().sep2, hdr().sep3 })
+        for (float x : { hdr().sep1, hdr().sep2, hdr().sepS, hdr().sep3 })
         {
             g.setColour (Colour (0xff232933));
             g.fillRect (S (Rectangle<float> (x, (kHeaderH - 34.0f) * 0.5f, 1.0f, 34.0f)));
