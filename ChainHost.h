@@ -97,13 +97,9 @@ public:
     //   insère des effets complets (réglages compris) aux positions données (triées par position croissante)
     virtual bool insertEntries (const juce::Array<EntryInsert>& items, juce::String& error) = 0;
 
-    // v1.18.112 : réserve de plugins. Un plugin retiré par un changement de preset n'est pas détruit : il part, coupé
-    // (aucun calcul), sur une piste cachée propre à cet Octopus, et revient instantanément quand un preset le redemande
-    // (pas de nouveau chargement du plugin, ni de ses captures / IR).
-    virtual bool parkFx (int /*index*/) { return false; }                            // chaîne -> réserve
-    virtual bool unparkFx (const juce::String& /*guid*/, int /*at*/) { return false; } // réserve -> chaîne (position finale)
-    virtual void dropParked (const juce::String& /*guid*/) {}                         // retiré de la réserve (détruit)
-    virtual void parkedList (juce::StringArray& /*guids*/, juce::StringArray& /*names*/) {}
+    // v1.18.120 : la réserve de plugins (1.18.112) est remplacée par les presets pré-chargés ; sa piste cachée, si un
+    // projet en a encore une, est supprimée
+    virtual void dropLegacyCache() {}
 
     // v1.18.118 : presets pré-chargés. Chaque preset de la bank est chargé sur sa propre piste cachée (« emplacement »),
     // qui reçoit le son de la piste d'Octopus par un envoi. L'emplacement actif est celui qu'on entend ET celui que

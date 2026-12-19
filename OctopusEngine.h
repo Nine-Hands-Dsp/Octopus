@@ -195,11 +195,6 @@ public:
     int presetsRevision() const { return banksRev; }    // v1.18.112 : change seulement quand les presets changent
     // v1.18.112 : réserve de plugins (plugins retirés par un changement de preset gardés chargés, coupés, sur une piste
     // cachée, pour revenir sans rechargement)
-    static constexpr int kReserveMax = 12;
-    bool reserveOn = false;                             // v1.18.113 : au choix (clic droit > Preset switching)
-    void setReserve (bool on) { reserveOn = on; if (! on) emptyReserve(); }
-    void emptyReserve();
-    int reserveCount() const { return (int) parked.size(); }
     bool importBanks (const juce::ValueTree& t);
     void replacePresets (const juce::ValueTree& t);    // v1.18.102 : bibliothèque commune à tous les Octopus
 
@@ -342,19 +337,8 @@ private:
     juce::String readState (int chainIndex);
     void fillStates (int idx);              // états des plugins du preset chargé, lus quand tout est calme
     int fillIdx = -1; double fillAt = 0.0;
-    struct Parked { juce::String guid, name, typeLine, state; double used = 0.0; };
-    std::vector<Parked> parked;
-    std::map<juce::String, double> retuneMs;            // v1.18.112 : temps de prise d'état par type de plugin
-    bool preferSwap (const Preset& p, int i) const
-    {
-        if (! reserveOn) return false;
-        const auto it = retuneMs.find (ChainChunk::typeLine (p.entries[i]));
-        return it != retuneMs.end() && it->second > 40.0;
-    }
-    void syncParked();
-    void parkOrRemove (int chainIndex, const juce::String& typeLine, const juce::String& state);
-    int reserveFind (const Preset& p, int i, bool exactOnly) const;
-    bool unparkInto (int k, int at, const Preset& p, int i);
+    void removeFx (int chainIndex);                     // effet retiré par un changement de preset (son baissé, mesuré)
+    bool legacyCacheChecked = false;                    // v1.18.120 : piste de l'ancienne réserve (1.18.112) supprimée
     void changed();                                     // l'état sauvé a changé
     void presetsChanged() { ++banksRev; changed(); }    // v1.18.112 : les presets eux-mêmes ont changé (bibliothèque à écrire)
     void trigger (int target);

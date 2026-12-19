@@ -99,19 +99,6 @@ namespace OctoSettings
         if (auto x = current()) return (juce::uint32) x->getStringAttribute (key + "Colour", "0").getHexValue64();
         return 0;
     }
-    // v1.18.112 : réserve de plugins (presets instantanés), active par défaut, commune à toutes les fenêtres
-    inline bool pluginReserve()
-    {
-        if (auto x = current()) return x->getBoolAttribute ("pluginReserve2", false);   // v1.18.113 : désactivée par défaut
-        return false;
-    }
-    inline void setPluginReserve (bool on)
-    {
-        juce::XmlElement x ("OctopusSettings");
-        if (auto old = current()) x = *old;
-        x.setAttribute ("pluginReserve2", on);
-        commit (x);
-    }
     inline int glowOf (const juce::String& key)
     {
         if (auto x = current()) return juce::jlimit (0, 200, x->getIntAttribute (key + "Glow", 100));
