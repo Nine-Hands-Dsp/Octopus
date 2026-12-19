@@ -88,7 +88,7 @@ namespace
     {
         bNone = 0, bBankPrev, bBankNext, bModePreset, bModeStomp, bSave, bBanks, bClose,
         bParamOnOff, bParamWindow, bPagePrev, bPageNext, bExport, bImport, bPc, bReload,
-        bAddPicked, bClearPicked, bParamMidi, bPresets, bTunerTunings, bPresetSave, bPresetRescan, bTunerMute, bTunerMode, bTunerExit, bChroma, bSemi, bInsertWhere,
+        bAddPicked, bClearPicked, bParamMidi, bPresets, bTunerTunings, bPresetSave, bPresetRescan, bTunerMute, bTunerMode, bTunerExit, bChroma, bSemi, bInsertWhere, bStudio,
         bChip = 100,                     // + catégorie du navigateur
         bSortAZ = 150, bSortType,        // tri du navigateur : A-Z / par type
         bBank = 200,                     // + numéro de bank
@@ -1311,11 +1311,11 @@ private:
         const auto& p = semi::get (proc.semitonesPreset());
         const float tw = jmax (unitsOf (font (tfBold, 16.0f), p.name), unitsOf (semiLabelFont(), "SEMITONES"));
         const float w = jlimit (80.0f, 160.0f, 26.0f + 8.0f + tw + 2.0f);
-        return { kSep1X - kHG - w, kHdrY, w, 36.0f };
+        return { hdr().sep1 - kHG - w, kHdrY, w, 36.0f };
     }
     // mini CHROMA : anneau à gauche de la case, chevrons rouges à droite (trop bas : vers le bas, trop haut : vers le haut ;
     // deux chevrons à partir de 10 cents d'écart) pendant que la note sonne
-    Rectangle<float> chromaRect() const { return { semiRect().getX() - kHG - 42.0f, kHdrY, 42.0f, 36.0f }; }
+    Rectangle<float> chromaRect() const { return { hdr().chromaX, kHdrY, 42.0f, 36.0f }; }   // v1.18.121 : à gauche de la bank
     float chromaLeft() const { return chromaRect().getX(); }
 
     // anneau lumineux : halo (opacité glowPc %) puis trait net
@@ -1356,8 +1356,7 @@ private:
         n.inTune = sn.monoPrecise && std::abs (sn.monoCents) <= (float) tuna::TunerEngine::kMonoInTune;   // comme CHROMA
         n.sounding = sn.monoActive;                     // la flèche n'apparaît que pendant que la note sonne
         n.cents = sn.monoCents;
-        // note qui sort d'Octopus : celle jouée, décalée par Semitones (le grand accordeur garde la note jouée, pour accorder)
-        const String pc (tuna::pitchClassName (sn.monoMidi + semi::get (proc.semitonesPreset()).semis));
+        const String pc (tuna::pitchClassName (sn.monoMidi));                 // v1.18.121 : plus de Semitones, la note jouée
         n.letter = pc.substring (0, 1); n.acc = pc.substring (1);
         return n;
     }
@@ -1673,21 +1672,51 @@ private:
     static constexpr float kHdrGap = 14.0f;
     // en-tête épuré (v1.13) : sans cadres ; à droite, séparateurs fins entre BANK, PRESET / STOMP et SAVE / BANKS
     static constexpr float kHG = 16.0f;                                               // écart entre les éléments
-    static constexpr float kBanksX = kSW - kHdrGap - 82.0f, kSaveX = kBanksX - kHG - 70.0f, kSep3X = kSaveX - kHG,
-                           kStompX = kSep3X - kHG - 64.0f, kPresetX = kStompX - kHG - 72.0f, kSep2X = kPresetX - kHG,
-                           kBankNextX = kSep2X - kHG - 24.0f, kBankTextX = kBankNextX - 82.0f, kBankPrevX = kBankTextX - 24.0f,
-                           kSep1X = kBankPrevX - kHG;
     static constexpr float kBadge = 41.0f, kNameX = kHdrGap + kBadge + 16.0f;
+    // v1.18.121 : en-tête  [mini CHROMA] | < BANK 01 > | PRESET  STOMP  STUDIO | SAVE  BANKS
+    // < BANK 01 > au milieu de l'écran ; BANKS garde sa place au bord droit. Entre les deux, le même écart G entre tout ce
+    // qui se voit (chevron, séparateurs, textes, icônes), calculé sur la largeur réelle des textes (police et espacement
+    // des lettres inchangés). À gauche de la bank : même écart jusqu'au séparateur, puis jusqu'à la zone du mini CHROMA
+    // (anneau + flèches d'accordage).
+    Font tabFont() const  { return font (tfBold, 15.4f).withExtraKerningFactor (0.14f); }   // PRESET / STOMP / STUDIO / BANK
+    Font iconFont() const { return font (tfBold, 15.4f).withExtraKerningFactor (0.1f); }    // SAVE / BANKS (avec icône)
+    static constexpr float kIconW = 15.0f, kIconGap = 7.0f, kChevIn = 10.0f;               // chevron : 4 de large au centre de sa case de 24
+    struct HdrLayout { float gap, chromaX, sep1, prevX, textX, nextX, sep2, presetX, presetW, stompX, stompW, studioX, studioW, sep3, saveX, saveW, banksX, banksW; };
+    mutable HdrLayout hdrCache {};
+    mutable float hdrCacheS = -1.0f;
+    const HdrLayout& hdr() const
+    {
+        if (hdrCacheS == s) return hdrCache;
+        HdrLayout h {};
+        const float tP = unitsOf (tabFont(), "PRESET"), tS = unitsOf (tabFont(), "STOMP"), tU = unitsOf (tabFont(), "STUDIO");
+        const float wSave = kIconW + kIconGap + unitsOf (iconFont(), "SAVE"), wBanks = kIconW + kIconGap + unitsOf (iconFont(), "BANKS");
+        h.prevX = kSW * 0.5f - 65.0f; h.textX = h.prevX + 24.0f; h.nextX = h.textX + 82.0f;          // groupe de 24 + 82 + 24 centré
+        const float l0 = h.nextX + 24.0f - kChevIn;                                                 // bord droit du chevron >
+        const float r0 = kSW - kHdrGap - 41.0f + wBanks * 0.5f;                                     // bord droit de BANKS (inchangé)
+        h.gap = jmax (8.0f, (r0 - l0 - (2.0f + tP + tS + tU + wSave + wBanks)) / 7.0f);
+        float x = l0 + h.gap;
+        auto put = [&] (float w, float& at) { at = x; x += w + h.gap; };
+        put (1.0f, h.sep2); put (tP, h.presetX); put (tS, h.stompX); put (tU, h.studioX); put (1.0f, h.sep3);
+        put (wSave, h.saveX); put (wBanks, h.banksX);
+        h.presetW = tP; h.stompW = tS; h.studioW = tU; h.saveW = wSave; h.banksW = wBanks;
+        h.sep1 = h.prevX + kChevIn - h.gap - 1.0f;
+        h.chromaX = h.sep1 - h.gap - 40.0f;                                                         // anneau + flèches : 40 de large
+        hdrCache = h; hdrCacheS = s;
+        return hdrCache;
+    }
     std::vector<Btn> headerButtons() const
     {
+        const auto& h = hdr();
+        const float pad = jmin (8.0f, h.gap * 0.5f);                                                // zone cliquable autour du texte
         std::vector<Btn> v;
-        // de droite à gauche, même écart (kHdrGap = marge du bord de l'écran) entre tous les éléments de l'en-tête
-        v.push_back ({ { kBankPrevX, kHdrY, 24.0f, 36.0f }, bBankPrev, "<" });
-        v.push_back ({ { kBankNextX, kHdrY, 24.0f, 36.0f }, bBankNext, ">" });
-        v.push_back ({ { kPresetX, kHdrY, 72.0f, 36.0f }, bModePreset, "PRESET", eng.mode() == OctopusEngine::presetMode });
-        v.push_back ({ { kStompX, kHdrY, 64.0f, 36.0f }, bModeStomp, "STOMP", eng.mode() == OctopusEngine::stompMode });
-        v.push_back ({ { kSaveX, kHdrY, 70.0f, 36.0f }, bSave, "SAVE", false, eng.isReady() });
-        v.push_back ({ { kBanksX, kHdrY, 82.0f, 36.0f }, bBanks, "BANKS", overlay == Overlay::banks });
+        v.push_back ({ { h.prevX, kHdrY, 24.0f, 36.0f }, bBankPrev, "<" });
+        v.push_back ({ { h.nextX, kHdrY, 24.0f, 36.0f }, bBankNext, ">" });
+        v.push_back ({ { h.presetX - pad, kHdrY, h.presetW + 2.0f * pad, 36.0f }, bModePreset, "PRESET", eng.mode() == OctopusEngine::presetMode });
+        v.push_back ({ { h.stompX - pad, kHdrY, h.stompW + 2.0f * pad, 36.0f }, bModeStomp, "STOMP", eng.mode() == OctopusEngine::stompMode });
+        // STUDIO : changement de preset classique (la chaîne du preset rechargée sur la piste) ; éteint = presets pré-chargés
+        v.push_back ({ { h.studioX - pad, kHdrY, h.studioW + 2.0f * pad, 36.0f }, bStudio, "STUDIO", ! eng.preloadOn(), eng.isReady() });
+        v.push_back ({ { h.saveX - pad, kHdrY, h.saveW + 2.0f * pad, 36.0f }, bSave, "SAVE", false, eng.isReady() });
+        v.push_back ({ { h.banksX - pad, kHdrY, h.banksW + 2.0f * pad, 36.0f }, bBanks, "BANKS", overlay == Overlay::banks });
         return v;
     }
 
@@ -1782,7 +1811,6 @@ private:
             return bNone;
         }
         if (chromaRect().contains (p)) return bChroma;
-        if (semiRect().contains (p)) return bSemi;
         if (overlay != Overlay::none)
             for (auto& b : overlayButtons()) if (b.enabled && b.r.contains (p)) return b.id;
         for (auto& b : headerButtons()) if (b.enabled && b.r.contains (p)) return b.id;
@@ -1874,7 +1902,7 @@ private:
         g.drawText (sub, S (Rectangle<float> (kNameX, kHeaderH * 0.5f + 1.0f, headerNameRect().getWidth(), 20.0f)), Justification::centredLeft, true);
 
         // séparateurs fins
-        for (float x : { kSep1X, kSep2X, kSep3X })
+        for (float x : { hdr().sep1, hdr().sep2, hdr().sep3 })
         {
             g.setColour (Colour (0xff232933));
             g.fillRect (S (Rectangle<float> (x, (kHeaderH - 34.0f) * 0.5f, 1.0f, 34.0f)));
@@ -1883,10 +1911,9 @@ private:
         // bank affichée : ‹ BANK 01 ›
         g.setFont (font (tfBold, 15.4f).withExtraKerningFactor (0.14f));            // même taille que PRESET / STOMP / SAVE / BANKS
         g.setColour (kText);
-        g.drawText ("BANK " + String (eng.bank() + 1).paddedLeft ('0', 2), S (Rectangle<float> (kBankTextX, kHdrY, 82.0f, 36.0f)), Justification::centred);
+        g.drawText ("BANK " + String (eng.bank() + 1).paddedLeft ('0', 2), S (Rectangle<float> (hdr().textX, kHdrY, 82.0f, 36.0f)), Justification::centred);
         for (auto& b : headerButtons()) drawHeaderItem (g, b);
         drawMiniChroma (g);
-        drawSemiButton (g);
     }
 
     // éléments de l'en-tête, sans cadre : flèches, onglets PRESET / STOMP (soulignés), SAVE / BANKS (icône + texte)
@@ -1906,7 +1933,7 @@ private:
             g.strokePath (p, PathStrokeType (S (1.7f), PathStrokeType::curved, PathStrokeType::rounded));
             return;
         }
-        if (b.id == bModePreset || b.id == bModeStomp)
+        if (b.id == bModePreset || b.id == bModeStomp || b.id == bStudio)
         {
             const auto acc = b.id == bModeStomp ? kStompOrange : kAccent;
             const auto f = font (tfBold, 15.4f).withExtraKerningFactor (0.14f);
@@ -1918,7 +1945,7 @@ private:
         // SAVE / BANKS : petite icône + texte
         const auto col = ! b.enabled ? kFaint : (b.active ? kAccent : (hov ? kText : kDim));
         const auto f = font (tfBold, 15.4f).withExtraKerningFactor (0.1f);
-        const float tw = unitsOf (f, b.text), iw = 15.0f, gap = 7.0f;
+        const float tw = unitsOf (f, b.text), iw = kIconW, gap = kIconGap;
         const float x0 = r0.getCentreX() - (iw + gap + tw) * 0.5f, cy = r0.getCentreY();
         g.setColour (col);
         const auto ib = Rectangle<float> (x0, cy - iw * 0.5f, iw, iw);
@@ -3851,7 +3878,6 @@ private:
 
         const int b = buttonAt (p);
         if (e.mods.isPopupMenu() && b == bChroma) { chromaMenu(); return; }
-        if (e.mods.isPopupMenu() && b == bSemi) { semiMenu(); return; }
         if (b != bNone && ! e.mods.isPopupMenu()) { clickButton (b); return; }
         if (tunerShown())
         {
@@ -4166,6 +4192,7 @@ private:
             case bModePreset: eng.setMode (OctopusEngine::presetMode); break;
             case bModeStomp:  eng.setMode (OctopusEngine::stompMode); break;
             case bSave:       saveMenu(); break;
+            case bStudio:     eng.setPreload (! eng.preloadOn()); break;       // v1.18.121 : STUDIO = changement de preset classique
             case bBanks:      if (overlay == Overlay::banks) closeOverlay(); else openBanks(); break;
             case bClose:      closeOverlay(); break;
             case bReload:     eng.installedList (true); listScroll = 0; listPos = 0.0f; break;
@@ -4793,14 +4820,7 @@ private:
         menuHeader (m, MenuStyle::Badge::ofUi (MenuStyle::icoPedal), "Octopus", "fx chain controller  v" + String (JucePlugin_VersionString));
         m.addItem (2, "Save the chain...");
         m.addItem (3, "Banks...");
-        // v1.18.118 : presets pré-chargés (la réserve de plugins de la 1.18.112 n'existe plus depuis la 1.18.120)
-        {
-            PopupMenu rs;
-            // v1.18.118 : presets pré-chargés
-            rs.addItem (653, "Pre-loaded presets (instant, every preset of the bank stays loaded)", true, eng.preloadOn());
-            rs.addItem (654, "Each preset on its own hidden track, tails ring on when switching", false);
-            m.addSubMenu ("Preset switching", rs);
-        }
+        // v1.18.121 : le mode de changement de preset se choisit dans l'en-tête de l'écran (STUDIO)
         midiSubmenu (m);
         addSizeMenu (m);
         SafePointer<PedalView> sp (this);
@@ -4810,7 +4830,6 @@ private:
             if (sp == nullptr) return;
             if (r == 2) sp->saveMenu();
             else if (r == 3) sp->openBanks();
-            else if (r == 653) sp->eng.setPreload (! sp->eng.preloadOn());
             else if (! sp->handleMidi (r)) sp->handleSize (r);
         });
     }
@@ -5191,8 +5210,6 @@ void OctopusEditor::showScreen (int which, int arg)
         case 6: view->openBanks(); view->colourMenu (arg); break;
         case 7: view->setHalo (arg); break;
         case 8: view->openBanks(); view->tunerColourMenu (view->S (PedalView::colourBtnRect (OctopusEngine::kFs))); break;
-        case 9: view->openSemiDrum(); break;                                      // tambour de Semitones
-        case 10: view->semiTarget = jlimit (0, semi::kCount - 1, view->semiTarget + arg); break;   // molette
         case 17: view->browserByType = arg != 0; view->listScroll = 0; view->listPos = 0.0f; view->askRepaint (view->screenPx()); break;   // rendus : tri du navigateur
         case 18: view->listScroll = jlimit (0, view->browserMaxScroll(), arg); view->listPos = (float) view->listScroll; view->askRepaint (view->screenPx()); break;   // rendus : défilement du navigateur
         case 15: view->openMixer (arg); break;   // rendus : mixeur d'un groupe (-1 : fermé)
@@ -5206,7 +5223,6 @@ void OctopusEditor::showScreen (int which, int arg)
         case 20: if (arg != 0) view->openInsertDrum(); else view->closeInsertDrum(); break;   // rendus : tambour de l'emplacement
         case 19: if (arg != 0) view->openModeDrum(); else view->closeModeDrum(); break;   // rendus : tambour du mode de CHROMA
         case 12: view->recPreview = arg == 0 ? -1 : (arg == 1 ? 1 : 2); view->recBlinkOn = arg != 2; view->askRepaint (view->screenPx()); break;   // rendus : 1 = armée (REC fixe), 2 = enregistrement (REC éteint), 3 = enregistrement (REC allumé)
-        case 11: view->openPicker ("Semitones colour", view->semiColour(), view->S (view->semiRect()), true, [] (Colour) {}); break;
         default: view->closeSemiDrum(); view->closeOverlay(); break;
     }
 }
