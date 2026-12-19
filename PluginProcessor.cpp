@@ -62,7 +62,6 @@ OctopusProcessor::OctopusProcessor (bool demoChain)
     engine->onInternalTuner = [this] { toggleInternalTuner(); };
     engine->isInternalTunerOn = [this] { return innerOn.load(); };
     engine->semiNow = [this] { return semiIdx.load(); };
-    engine->semiApply = [this] (int i) { setSemitonesPreset (i); };
     engine->onSendCc = [this] (int cc)
     {
         const auto w = outFifo.write (1);
@@ -88,17 +87,7 @@ void OctopusProcessor::prepareToPlay (double sr, int block)
     analysis.stopThread (2000);
     sampleRate = sr > 0 ? sr : 48000.0;
     passMidi.ensureSize (8192);                         // v1.18.110 : pas d'allocation dans le thread audio
-    // Semitones : pas de latence annoncée (comme la pédale, le son transposé s'entend en direct)
-    const int nch = juce::jlimit (1, 2, getTotalNumOutputChannels());
-    shifter.prepare (sampleRate, nch);
-    const int maxBlock = juce::jmax (256, block);
-    semiDry.setSize (2, maxBlock, false, true, false);
-    semiWet.setSize (2, maxBlock, false, true, false);
-    semiLast = 9999;
-    const auto& sp = semi::get (semiIdx.load());
-    gPass = sp.semis == 0 ? 1.0f : 0.0f;
-    gMixOn = sp.mixOn ? 1.0f : 0.0f;
-    mixSm = sp.mix * 0.01f;
+    juce::ignoreUnused (block);
     tuner.prepare (sampleRate);
     tuner.setReference ((double) chromaState.ref);
     if (! chromaState.notes.empty()) tuner.setTuning (chromaState.notes);
@@ -222,7 +211,7 @@ void OctopusProcessor::refreshChroma (bool readTuning)
 
 void OctopusProcessor::setSemitonesPreset (int i)
 {
-    i = juce::jlimit (0, semi::kCount - 1, i);
+    i = 0;                                                               // v1.18.121 : Semitones retiré d'Octopus
     if (i == semiIdx.load()) return;
     semiIdx = i;
     const auto& p = semi::get (i);
@@ -392,37 +381,10 @@ void OctopusProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         if (w.blockSize2 > 0) put (w.startIndex2, w.blockSize2, w.blockSize1);
     }
 
-    // Semitones : transposition en entrée (après la lecture de l'accordeur, qui mesure la guitare telle qu'elle est jouée)
+    // v1.18.121 : Semitones retiré d'Octopus : le son passe tel quel (entrée mono recopiée sur les deux sorties)
     {
         const int nOut = juce::jmin (2, getTotalNumOutputChannels()), nIn = getTotalNumInputChannels();
         if (nIn == 1 && nOut == 2) buffer.copyFrom (1, 0, buffer, 0, 0, buffer.getNumSamples());
-        const auto& sp = semi::get (semiIdx.load (std::memory_order_relaxed));
-        if (sp.semis != semiLast) { shifter.setRatio (std::pow (2.0, sp.semis / 12.0)); semiLast = sp.semis; }
-        const float tPass = sp.semis == 0 ? 1.0f : 0.0f, tMixOn = sp.mixOn ? 1.0f : 0.0f, tMix = sp.mix * 0.01f;
-        const float kSm = 1.0f - std::exp (-1.0f / (0.012f * (float) sampleRate));
-        const int ch = juce::jmax (1, nOut);
-        for (int start = 0, total = buffer.getNumSamples(); start < total;)
-        {
-            const int m = juce::jmin (total - start, semiDry.getNumSamples());
-            for (int c = 0; c < ch; ++c) { semiDry.copyFrom (c, 0, buffer, c, start, m); semiWet.copyFrom (c, 0, buffer, c, start, m); }
-            float* wp[2] = { semiWet.getWritePointer (0), semiWet.getWritePointer (ch > 1 ? 1 : 0) };
-            shifter.process (wp, ch, m);
-            for (int i = 0; i < m; ++i)
-            {
-                gPass += (tPass - gPass) * kSm;
-                gMixOn += (tMixOn - gMixOn) * kSm;
-                mixSm += (tMix - mixSm) * kSm;
-                const float mm = juce::jlimit (0.0f, 1.0f, mixSm) * 1.5707963f;
-                const float dryG = gMixOn * std::cos (mm), wetG = (1.0f - gMixOn) + gMixOn * std::sin (mm);
-                for (int c = 0; c < ch; ++c)
-                {
-                    const float d = semiDry.getSample (c, i);
-                    const float w = gPass * d + (1.0f - gPass) * semiWet.getSample (c, i);
-                    buffer.setSample (c, start + i, dryG * d + wetG * w);
-                }
-            }
-            start += m;
-        }
     }
 
     // accordeur intégré en mode MUTE : silence en sortie (la guitare reste lue par l'accordeur juste au-dessus)
@@ -723,7 +685,7 @@ void OctopusProcessor::setStateInformation (const void* data, int size)
         innerMode = juce::jlimit (0, 2, (int) root.getProperty ("tunerMode", 0));
         innerRef = juce::jlimit (430, 450, (int) root.getProperty ("tunerRef", 440));
     }
-    semiIdx = juce::jlimit (0, semi::kCount - 1, (int) root.getProperty ("semiPreset", 0));
+    semiIdx = 0;                                                         // v1.18.121 : Semitones retiré (aucune transposition)
     const auto params = root.getChildWithName (apvts.state.getType());
     if (params.isValid()) apvts.replaceState (params);
     const auto eng = root.getChildWithName ("OCTOPUS");

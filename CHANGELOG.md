@@ -1,5 +1,13 @@
 # Octopus — changelog
 
+## 1.18.121 (19 déc. 2026)
+- Presets pré-chargés : mode par défaut de toute nouvelle instance d'Octopus. La chaîne déjà en place reste jouée (sur sa piste cachée), sans preset en cours. Les projets existants gardent leur mode.
+- Nouveau bouton STUDIO dans l'en-tête, entre STOMP et SAVE : allumé (bleu, comme les autres boutons actifs), Octopus utilise le changement de preset classique (la chaîne du preset rechargée sur la piste) ; éteint par défaut (presets pré-chargés). Le sous-menu « Preset switching » du clic droit sur le boîtier est retiré.
+- En-tête réorganisé : [accordeur] | < BANK 01 > | PRESET  STOMP  STUDIO | SAVE  BANKS. < BANK 01 > au milieu de l'écran, BANKS à sa place au bord droit, le même écart entre tous les éléments visibles (calculé sur la largeur réelle des textes), et le même écart à gauche jusqu'au séparateur puis jusqu'au mini accordeur. Police, taille et espacement des lettres inchangés ; bloc du preset à gauche inchangé.
+- SEMITONES retiré d'Octopus : plus de bouton ni de tambour dans l'en-tête, plus de transposition du son (le son traverse Octopus tel quel) ; le mini accordeur affiche la note jouée.
+- Corrigé : avant la mise en place des presets pré-chargés (première demi-seconde d'une instance), un rappel ou un enregistrement de preset passe par le chemin classique, et un clic sur STUDIO ne fait qu'enregistrer le choix.
+- Tests : simulateur REAPER (nouvelle instance en pré-chargé, STUDIO), outil de rendu (Semitones retiré : son inchangé), rendu de l'en-tête vérifié.
+
 ## 1.18.120 (19 déc. 2026)
 - Réserve de plugins (1.18.112, « Keep removed plug-ins loaded ») supprimée : les presets pré-chargés la remplacent (changement instantané sans déplacer de plugins entre pistes, cause du son étrange de la 1.18.112). Menu Preset switching simplifié. La piste cachée « Octopus cache » qu'un projet aurait gardée de cette réserve est supprimée à l'ouverture (seulement celle de cet Octopus).
 - Presets pré-chargés : plus de relecture des réglages des plugins 1,5 s après chaque changement de preset (inutile dans ce mode : chaque preset a déjà sa piste).

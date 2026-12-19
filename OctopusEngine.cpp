@@ -1073,7 +1073,7 @@ bool OctopusEngine::save (int idx)
     presetsChanged();
     // v1.18.118 : presets pré-chargés. Enregistré à sa place : sa piste est à jour. Enregistré ailleurs : ce preset
     // reçoit sa propre piste (et devient celui qu'on entend), la piste qu'on modifiait revient à son preset.
-    if (preload)
+    if (preload && preloadInit)
     {
         const int act = host.slotActive();
         if (idx / kSlots == slotBank && idx % kSlots == act) slotSig[act] = presetSig (idx);
@@ -1113,7 +1113,8 @@ bool OctopusEngine::load (int idx)
     idx = juce::jlimit (0, kPresets - 1, idx);
     const auto& p = presets[(size_t) idx];
     if (! ready) { say (status); return false; }
-    if (preload) return loadPreloaded (idx);                                 // v1.18.118 : preset déjà chargé sur sa piste
+    if (preload && preloadInit) return loadPreloaded (idx);                  // v1.18.118 : preset déjà chargé sur sa piste
+                                                                             // (v1.18.121 : pas avant sa mise en place)
     // v1.18.100 : pas de point d'annulation pour un rappel de preset. Pour l'annulation, REAPER photographiait l'état de
     // tous les plugins (et de tout le projet quand des effets sont rechargés) : c'était la plus grosse part du temps.
     struct UndoMute { ChainHost& h; UndoMute (ChainHost& x) : h (x) { h.muteUndo (true); } ~UndoMute() { h.muteUndo (false); } } undoMute (host);
@@ -2236,6 +2237,8 @@ void OctopusEngine::preloadTick()
 
 bool OctopusEngine::setPreload (bool on)
 {
+    // v1.18.121 : avant sa mise en place (premières 0,5 s d'une instance), seulement le choix : rien n'est encore construit
+    if (! preloadInit) { preload = on; if (! on) preloadInit = true; return true; }
     if (on == preload) return true;
     juce::String err;
     struct UndoMute { ChainHost& h; UndoMute (ChainHost& x) : h (x) { h.muteUndo (true); } ~UndoMute() { h.muteUndo (false); } } undoMute (host);
@@ -2245,6 +2248,7 @@ bool OctopusEngine::setPreload (bool on)
         if (! routingChecked) routingChecked = installRouting();
         juce::StringArray live; int liveSelf = 0;
         if (! host.capture (live, liveSelf, err)) { say ("Pre-loaded presets : " + err, 5000.0); return false; }
+        const bool hadCur = cur >= 0;                            // v1.18.121 : aucun preset en cours (nouvelle instance)
         const int idx = cur >= 0 ? cur : viewBank * kSlots;
         const int k = idx % kSlots;
         for (auto& sg : slotSig) sg.clear();
@@ -2256,8 +2260,9 @@ bool OctopusEngine::setPreload (bool on)
         preload = true; preloadInit = true;
         if (! host.slotActivate (k)) { say ("Pre-loaded presets : preset track not found", 5000.0); return false; }
         refreshNow();
-        cur = idx; viewBank = slotBank;
-        mapStomps (presets[(size_t) idx]);
+        viewBank = slotBank;
+        if (hadCur) { cur = idx; mapStomps (presets[(size_t) idx]); }
+        else slotSig[k].clear();                                 // la chaîne jouée n'est aucun preset : rechargée si on l'appelle
         sigLoaded = signature();
         say ("Pre-loaded presets ON : bank " + juce::String (slotBank + 1) + " loading", 4000.0);
         changed();

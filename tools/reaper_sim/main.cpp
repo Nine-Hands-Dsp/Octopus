@@ -457,6 +457,7 @@ int main()
     ReaperBridge bridge ([&] { return token; });
     bridge.attach (&host);
     OctopusEngine eng (bridge);
+    eng.setDefaultMode (false);                 // v1.18.121 : tests du mode classique (STUDIO) ; le pré-chargé est testé à part
     bool clash = false;
     eng.onTokenClash = [&] { clash = true; };
     eng.refreshNow();
@@ -1056,6 +1057,26 @@ int main()
         for (auto& t : gTracks) { mine |= t->name == "Octopus cache " + tr.fx[0].guid; theirs |= t->name == "Octopus cache {AUTRE-OCTOPUS}"; }
         check (! mine && theirs, "ancienne réserve : sa piste cachée est supprimée (celle d'un autre Octopus reste)");
         for (size_t i = 0; i < gTracks.size(); ++i) if (gTracks[i]->name.startsWith ("Octopus cache")) { gTracks.erase (gTracks.begin() + (long) i); break; }
+        gParent = nullptr;
+    }
+
+    // ---- v1.18.121 : nouvelle instance d'Octopus = presets pré-chargés par défaut ; la chaîne en place reste jouée, sans preset
+    {
+        gParent = &tr;
+        tr.fx.clear(); tr.rec.clear(); tr.sends.clear(); tr.info.clear();
+        auto o = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); o.token = &token; tr.fx.push_back (o);
+        tr.fx.push_back (makeFx ("VST3: Doorn (NINE HANDS | DSP)"));
+        ReaperBridge b3 ([&] { return token; });
+        b3.attach (&host);
+        OctopusEngine e3 (b3);
+        e3.refreshNow();
+        for (int t = 0; t < 20; ++t) e3.tick();
+        FakeTrack* s0 = nullptr;
+        for (auto& t : gTracks) if (t->name.startsWith ("Octopus preset 1 ")) s0 = t.get();
+        check (e3.preloadOn() && tr.fx.size() == 1 && s0 != nullptr && s0->fx.size() == 2 && e3.current() == -1 && e3.blocks().size() == 1,
+               "nouvelle instance : presets pré-chargés d'office, la chaîne en place jouée sur sa piste cachée, aucun preset en cours");
+        e3.setPreload (false);                                         // STUDIO
+        check (! e3.preloadOn() && names (tr) == "[OCTO] > Doorn", "STUDIO : retour au changement classique, chaîne revenue : " + names (tr));
         gParent = nullptr;
     }
 
