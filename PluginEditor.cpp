@@ -1365,7 +1365,7 @@ private:
     {
         const auto b = chromaRect();
         const auto n = miniNote();
-        const auto c = S (Point<float> (b.getX() + 12.0f, b.getCentreY()));
+        const auto c = S (Point<float> (b.getRight() - 12.0f, b.getCentreY()));   // v1.18.123 : anneau à droite de sa case
         if (hoverBtn == bChroma) { g.setColour (Colours::white.withAlpha (0.06f)); g.fillEllipse (Rectangle<float> (S (34.0f), S (34.0f)).withCentre (c)); }
         const float rad = S (11.6f), w = S (2.1f);
         g.setColour (Colours::black.withAlpha (0.4f));
@@ -1400,7 +1400,7 @@ private:
         const bool up = n.cents < 0.0f;            // trop bas : flèche vers le haut (il faut monter), trop haut : vers le bas
         const auto col = chromaOffColour();
         const float k = (float) chromaGlowPc / 100.0f;
-        const float x = b.getX() + 35.0f, cy = b.getCentreY(), d = up ? -1.0f : 1.0f;
+        const float x = b.getX() + 7.0f, cy = b.getCentreY(), d = up ? -1.0f : 1.0f;   // v1.18.123 : à gauche de l'anneau
         auto chevron = [&] (float y)
         {
             const float wdt = 10.0f, hgt = 6.0f;
@@ -1700,7 +1700,8 @@ private:
         put (wSave, h.saveX); put (wBanks, h.banksX);
         h.presetW = tP; h.stompW = tS; h.studioW = tU; h.saveW = wSave; h.banksW = wBanks;
         h.sep1 = h.prevX + kChevIn - h.gap - 1.0f;
-        h.chromaX = h.sep1 - h.gap - 40.0f;                                                         // anneau + flèches : 40 de large
+        // v1.18.123 : bord de l'anneau à l'écart G du séparateur, comme PRESET de l'autre côté de la bank (flèches à sa gauche)
+        h.chromaX = h.sep1 - h.gap - 0.65f - 42.0f;                                                 // anneau : centre à 12 du bord droit, rayon 11,6 + trait 2,1
         hdrCache = h; hdrCacheS = s;
         return hdrCache;
     }
