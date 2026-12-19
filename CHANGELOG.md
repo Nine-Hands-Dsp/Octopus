@@ -1,5 +1,11 @@
 # Octopus — changelog
 
+## 1.18.122 (19 déc. 2026)
+- En-tête : STUDIO entre deux séparateurs, comme sur la maquette : [accordeur] | < BANK 01 > | PRESET  STOMP | STUDIO | SAVE  BANKS. Écarts recalculés (le même partout).
+- STUDIO éteint sur toute nouvelle instance (presets pré-chargés). Le choix STUDIO est maintenant toujours écrit dans l'état du projet ; un état qui ne le contient pas (autre version d'Octopus, état par défaut donné par REAPER...) démarre en presets pré-chargés au lieu du changement classique.
+- Si la mise en place des presets pré-chargés échoue au démarrage (piste pas encore prête...), Octopus réessaie (3 fois, toutes les 2 s) au lieu de passer tout de suite en changement classique ; STUDIO ne s'allume que si c'est définitivement impossible (la ligne d'état dit pourquoi).
+- Tests : simulateur REAPER (choix STUDIO écrit avec le projet, état sans choix = pré-chargés), outil de rendu (nouvelle instance : STUDIO éteint, en-tête rendu).
+
 ## 1.18.121 (19 déc. 2026)
 - Presets pré-chargés : mode par défaut de toute nouvelle instance d'Octopus. La chaîne déjà en place reste jouée (sur sa piste cachée), sans preset en cours. Les projets existants gardent leur mode.
 - Nouveau bouton STUDIO dans l'en-tête, entre STOMP et SAVE : allumé (bleu, comme les autres boutons actifs), Octopus utilise le changement de preset classique (la chaîne du preset rechargée sur la piste) ; éteint par défaut (presets pré-chargés). Le sous-menu « Preset switching » du clic droit sur le boîtier est retiré.

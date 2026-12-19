@@ -1710,6 +1710,9 @@ juce::ValueTree OctopusEngine::toTree() const
     root.setProperty ("version", 2, nullptr);
     root.setProperty ("mode", (int) md, nullptr);
     root.setProperty ("bank", viewBank, nullptr);
+    // v1.18.122 : le choix STUDIO est toujours écrit ; sans lui (état d'une autre version, état par défaut de REAPER...),
+    // Octopus démarre en presets pré-chargés
+    root.setProperty ("studio", ! preload, nullptr);
     if (preload) { root.setProperty ("preload", true, nullptr); root.setProperty ("slotBank", slotBank, nullptr); }   // v1.18.118
     root.setProperty ("current", cur, nullptr);
     root.setProperty ("sig", sigLoaded, nullptr);
@@ -1752,9 +1755,9 @@ void OctopusEngine::fromTree (const juce::ValueTree& root)
         }
     md = (int) root["mode"] == 1 ? stompMode : presetMode;
     viewBank = juce::jlimit (0, kBanks - 1, (int) root["bank"]);
-    preload = (bool) root["preload"];                                          // v1.18.118
+    preload = root.hasProperty ("studio") ? ! (bool) root["studio"] : true;   // v1.18.122 : pré-chargés sauf STUDIO choisi
     slotBank = preload ? juce::jlimit (-1, kBanks - 1, (int) root.getProperty ("slotBank", -1)) : -1;
-    preloadInit = false; preloadWait = 0;
+    preloadInit = false; preloadWait = 0; preloadTries = 0;
     {
         const int c0 = (int) root.getProperty ("current", -1);
         cur = juce::jlimit (-1, kPresets - 1, c0 < 0 || ver >= 2 ? c0 : (c0 / 4) * kSlots + c0 % 4);
@@ -2188,7 +2191,16 @@ void OctopusEngine::preloadTick()
         if (++preloadWait < 15) return;                          // l'état du projet a le temps d'arriver (0,5 s)
         preloadInit = true;
         const int present = host.slotsPresent();
-        if (present == 0) { if (preload) { preload = false; setPreload (true); } return; }
+        if (present == 0)
+        {
+            if (! preload) return;
+            preload = false;
+            if (setPreload (true)) return;
+            // v1.18.122 : mise en place impossible pour l'instant (piste pas prête...) : nouvel essai dans 2 s, STUDIO reste
+            // éteint ; après 3 échecs, le changement classique est gardé (STUDIO allumé, la ligne d'état dit pourquoi)
+            if (++preloadTries < 3) { preload = true; preloadInit = false; preloadWait = -45; }
+            return;
+        }
         // pistes cachées retrouvées avec le projet : reprises telles quelles
         preload = true;
         const int idx = cur >= 0 ? cur : (slotBank >= 0 ? slotBank : viewBank) * kSlots;

@@ -138,6 +138,17 @@ int main (int argc, char** argv)
         std::printf ("%s (%d x %d)\n", f.getFullPathName().toRawUTF8(), img.getWidth(), img.getHeight());
     };
 
+    {   // v1.18.122 : nouvelle instance : presets pré-chargés par défaut, STUDIO éteint
+        OctopusProcessor procN;
+        procN.getEngine().refreshNow();
+        std::unique_ptr<AudioProcessorEditor> edN (procN.createEditor());
+        edN->setSize (ed->getWidth(), ed->getHeight());
+        check (procN.getEngine().preloadOn(), "nouvelle instance : presets pré-chargés (STUDIO éteint)");
+        auto img = edN->createComponentSnapshot (edN->getLocalBounds(), true, 2.0f);
+        File f (out + "/octopus_header_new_instance.png"); f.deleteFile();
+        FileOutputStream os (f); PNGImageFormat().writeImageToStream (img, os);
+    }
+
     e.load (0);
     e.rename (0, "Clean Ambient");
     e.rename (1, "Crunch Wah");

@@ -1077,6 +1077,16 @@ int main()
                "nouvelle instance : presets pré-chargés d'office, la chaîne en place jouée sur sa piste cachée, aucun preset en cours");
         e3.setPreload (false);                                         // STUDIO
         check (! e3.preloadOn() && names (tr) == "[OCTO] > Doorn", "STUDIO : retour au changement classique, chaîne revenue : " + names (tr));
+        // v1.18.122 : état sans le choix STUDIO (autre version, état par défaut de REAPER) -> pré-chargés ; STUDIO enregistré -> gardé
+        {
+            const auto classic = e3.toTree();
+            check (classic.hasProperty ("studio") && (bool) classic["studio"], "STUDIO allumé : écrit dans l'état du projet");
+            auto bare = classic.createCopy(); bare.removeProperty ("studio", nullptr); bare.removeProperty ("preload", nullptr);
+            e3.fromTree (bare);
+            const bool fromBare = e3.preloadOn();
+            e3.fromTree (classic);
+            check (fromBare && ! e3.preloadOn(), "état sans choix STUDIO : presets pré-chargés ; STUDIO enregistré : changement classique");
+        }
         gParent = nullptr;
     }
 
