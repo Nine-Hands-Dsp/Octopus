@@ -1,5 +1,8 @@
 # Octopus — changelog
 
+## 1.18.123 (19 déc. 2026)
+- En-tête : le bord de l'anneau du mini accordeur est à la même distance du séparateur de la bank que PRESET de l'autre côté (même écart que tous les éléments de l'en-tête). Les flèches d'accordage (note trop haute / trop basse) passent à gauche de l'anneau.
+
 ## 1.18.122 (19 déc. 2026)
 - En-tête : STUDIO entre deux séparateurs, comme sur la maquette : [accordeur] | < BANK 01 > | PRESET  STOMP | STUDIO | SAVE  BANKS. Écarts recalculés (le même partout).
 - STUDIO éteint sur toute nouvelle instance (presets pré-chargés). Le choix STUDIO est maintenant toujours écrit dans l'état du projet ; un état qui ne le contient pas (autre version d'Octopus, état par défaut donné par REAPER...) démarre en presets pré-chargés au lieu du changement classique.
