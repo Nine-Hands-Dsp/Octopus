@@ -173,6 +173,9 @@ public:
     static juce::String label (int idx);    // 0 -> "1A"
     juce::String displayName (int idx) const;
     bool load (int idx);
+    // v1.18.118 : presets pré-chargés (chaque preset de la bank sur sa piste cachée, changement instantané)
+    bool preloadOn() const noexcept { return preload; }
+    bool setPreload (bool on);
     void forgetState (int chainIndex) { if (juce::isPositiveAndBelow (chainIndex, fx.size())) knownCore.erase (fx.getReference (chainIndex).guid); }   // v1.18.115
     bool save (int idx);
     void rename (int idx, const juce::String& name);
@@ -303,11 +306,22 @@ private:
     std::set<int> refreshed;                                               // v1.18.114 : presets dont l'état a été relu cette session
     juce::StringArray loadRetuned;                                         // plugins réglés par leur état complet (ligne d'état)
     bool needsFill (int idx);
+    // v1.18.118 : presets pré-chargés
+    bool preload = false, preloadInit = false;
+    int slotBank = -1, preloadWait = 0, buildTick = 0;
+    juce::String slotSig[kSlots];                       // preset de chaque piste cachée au moment de sa construction
+    double slotLeft[kSlots] {};                         // quand elle a cessé d'être jouée (queues en cours), 0 = rien à faire
+    static constexpr double kSpillMs = 6000.0;          // durée laissée aux queues de l'ancien preset
+    juce::String presetSig (int idx);
+    bool buildSlot (int k, int idx, juce::String& err);
+    bool loadPreloaded (int idx);
+    void preloadTick();
+    void mapStomps (const Preset& p);
     bool crossBetter (const juce::StringArray& now, int nowSelf, const Preset* nowPreset, const Preset& p);   // v1.18.116
     // v1.18.116 : type et réglages de chaque bloc enregistré calculés une seule fois (Ampire : ~240 Ko de texte à
     // découper à chaque comparaison, ~70 ms rien que pour apparier 1A et 1B). La copie gardée (juce::String partagé)
     // garantit que l'adresse ne désigne qu'un seul contenu tant qu'elle est dans le cache.
-    struct Memo { juce::String keep, type, set; bool byp = false, off = false; };
+    struct Memo { juce::String keep, type, set; bool byp = false, off = false; juce::int64 hash = 0; };
     std::unordered_map<const void*, Memo> memo;
     size_t memoBytes = 0;
     Memo memoOf (const juce::String& entry);                               // copie (chaînes partagées) : sûr même si le cache est vidé

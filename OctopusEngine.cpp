@@ -56,6 +56,7 @@ void OctopusEngine::tick()
     if (++tickCount % 4 == 0) refreshNow();
     if (pendingFs >= 0 && juce::Time::getMillisecondCounterHiRes() - pendingAt >= kComboMs) pendingFs = -1;   // plus de double appui possible
     if (fillIdx >= 0 && juce::Time::getMillisecondCounterHiRes() >= fillAt) { const int f = fillIdx; fillIdx = -1; fillStates (f); }
+    preloadTick();                                                             // v1.18.118
     if (! msg.isEmpty() && juce::Time::getMillisecondCounterHiRes() >= msgUntil) { msg = {}; ++gen; }
 }
 
@@ -1070,6 +1071,18 @@ bool OctopusEngine::save (int idx)
     sigLoaded = signature();
     say ("Saved " + label (idx) + "  " + p.name);
     presetsChanged();
+    // v1.18.118 : presets pré-chargés. Enregistré à sa place : sa piste est à jour. Enregistré ailleurs : ce preset
+    // reçoit sa propre piste (et devient celui qu'on entend), la piste qu'on modifiait revient à son preset.
+    if (preload)
+    {
+        const int act = host.slotActive();
+        if (idx / kSlots == slotBank && idx % kSlots == act) slotSig[act] = presetSig (idx);
+        else
+        {
+            if (act >= 0) slotSig[act].clear();
+            loadPreloaded (idx);
+        }
+    }
     return true;
 }
 
@@ -1100,6 +1113,7 @@ bool OctopusEngine::load (int idx)
     idx = juce::jlimit (0, kPresets - 1, idx);
     const auto& p = presets[(size_t) idx];
     if (! ready) { say (status); return false; }
+    if (preload) return loadPreloaded (idx);                                 // v1.18.118 : preset déjà chargé sur sa piste
     // v1.18.100 : pas de point d'annulation pour un rappel de preset. Pour l'annulation, REAPER photographiait l'état de
     // tous les plugins (et de tout le projet quand des effets sont rechargés) : c'était la plus grosse part du temps.
     struct UndoMute { ChainHost& h; UndoMute (ChainHost& x) : h (x) { h.muteUndo (true); } ~UndoMute() { h.muteUndo (false); } } undoMute (host);
@@ -1362,17 +1376,7 @@ bool OctopusEngine::load (int idx)
     host.endUndo ("preset " + label (idx));
 
     refreshNow();
-    // footswitchs du mode STOMP : positions du preset -> blocs réellement présents
-    for (int f = 0; f < kKeys; ++f)
-    {
-        stompGuids[f].clear();
-        for (auto b : p.stomp[f])
-        {
-            const bool ab = b >= 10000;
-            const int bb = ab ? b - 10000 : b;
-            if (juce::isPositiveAndBelow (bb, blk.size())) stompGuids[f].add ((ab ? "ab:" : "") + fx.getReference (blk[bb]).guid);
-        }
-    }
+    mapStomps (p);
     { Prof pf (prof[pfOnOff]); finishOnStates (p); }   // v1.18.110 : état ON / OFF exact de chaque bloc, quel que soit le chemin suivi
     cur = idx;
     viewBank = idx / kSlots;
@@ -1724,6 +1728,7 @@ juce::ValueTree OctopusEngine::toTree() const
     root.setProperty ("version", 2, nullptr);
     root.setProperty ("mode", (int) md, nullptr);
     root.setProperty ("bank", viewBank, nullptr);
+    if (preload) { root.setProperty ("preload", true, nullptr); root.setProperty ("slotBank", slotBank, nullptr); }   // v1.18.118
     root.setProperty ("current", cur, nullptr);
     root.setProperty ("sig", sigLoaded, nullptr);
     root.setProperty ("pc", programChange, nullptr);
@@ -1765,6 +1770,9 @@ void OctopusEngine::fromTree (const juce::ValueTree& root)
         }
     md = (int) root["mode"] == 1 ? stompMode : presetMode;
     viewBank = juce::jlimit (0, kBanks - 1, (int) root["bank"]);
+    preload = (bool) root["preload"];                                          // v1.18.118
+    slotBank = preload ? juce::jlimit (-1, kBanks - 1, (int) root.getProperty ("slotBank", -1)) : -1;
+    preloadInit = false; preloadWait = 0;
     {
         const int c0 = (int) root.getProperty ("current", -1);
         cur = juce::jlimit (-1, kPresets - 1, c0 < 0 || ver >= 2 ? c0 : (c0 / 4) * kSlots + c0 % 4);
@@ -1963,7 +1971,7 @@ void OctopusEngine::parkOrRemove (int c, const juce::String& typeLine, const juc
     const auto f = host.info (c);
     const bool js = typeLine.startsWith ("<JS") || f.name.startsWith ("JS");
     // v1.18.113 : jamais de delay / reverb / freeze en réserve : ils reviendraient avec la fin de leur ancienne queue
-    if (reserveOn && ! js && ! keepsTrails (f.original) && Routing::roleOf (f) == Routing::none && host.parkFx (c))
+    if (reserveOn && ! preload && ! js && ! keepsTrails (f.original) && Routing::roleOf (f) == Routing::none && host.parkFx (c))
     {
         parked.push_back ({ f.guid, f.original, typeLine, state, juce::Time::getMillisecondCounterHiRes() });
         while ((int) parked.size() > kReserveMax)              // réserve pleine : le plus ancien est détruit
@@ -2160,7 +2168,7 @@ OctopusEngine::Memo OctopusEngine::memoOf (const juce::String& entry)
     if (memoBytes > (32u << 20) || memo.size() > 4096) { memo.clear(); memoBytes = 0; }
     memoBytes += entry.getNumBytesAsUTF8();
     auto& m = memo[k];
-    m = { entry, ChainChunk::typeLine (entry), ChainChunk::settings (entry), ChainChunk::bypassed (entry), ChainChunk::offline (entry) };
+    m = { entry, ChainChunk::typeLine (entry), ChainChunk::settings (entry), ChainChunk::bypassed (entry), ChainChunk::offline (entry), entry.hashCode64() };
     return m;
 }
 
@@ -2187,4 +2195,179 @@ bool OctopusEngine::crossBetter (const juce::StringArray& now, int nowSelf, cons
             if (j != i && typeOf (now[j]) == typeOf (p.entries[i]) && coreAt (j) == want) return true;
     }
     return false;
+}
+
+
+// ------------------------------------------------------------------ v1.18.118 : presets pré-chargés
+void OctopusEngine::mapStomps (const Preset& p)
+{
+    // footswitchs du mode STOMP : positions du preset -> blocs réellement présents
+    for (int f = 0; f < kKeys; ++f)
+    {
+        stompGuids[f].clear();
+        for (auto b : p.stomp[f])
+        {
+            const bool ab = b >= 10000;
+            const int bb = ab ? b - 10000 : b;
+            if (juce::isPositiveAndBelow (bb, blk.size())) stompGuids[f].add ((ab ? "ab:" : "") + fx.getReference (blk[bb]).guid);
+        }
+    }
+}
+
+// contenu d'un preset (chaîne et place d'Octopus) : la piste cachée est à reconstruire quand il change
+juce::String OctopusEngine::presetSig (int idx)
+{
+    const auto& p = presets[(size_t) juce::jlimit (0, kPresets - 1, idx)];
+    if (! p.saved) return "empty";
+    juce::String s;
+    s << p.selfPos << "|";
+    for (auto& e : p.entries) s << juce::String::toHexString (memoOf (e).hash) << ",";
+    return s;
+}
+
+bool OctopusEngine::buildSlot (int k, int idx, juce::String& err)
+{
+    const auto& p = presets[(size_t) juce::jlimit (0, kPresets - 1, idx)];
+    if (! routingChecked) routingChecked = installRouting();
+    const bool ok = host.slotBuild (k, label (idx), p.saved ? p.entries : juce::StringArray(), p.saved ? p.selfPos : 0, err);
+    slotSig[k] = presetSig (idx);                                // même en cas d'erreur (plugin absent) : pas de boucle
+    slotLeft[k] = 0.0;
+    return ok;
+}
+
+bool OctopusEngine::loadPreloaded (int idx)
+{
+    const double t0 = juce::Time::getMillisecondCounterHiRes();
+    idx = juce::jlimit (0, kPresets - 1, idx);
+    const auto& p = presets[(size_t) idx];
+    const int bank = idx / kSlots, k = idx % kSlots;
+    struct UndoMute { ChainHost& h; UndoMute (ChainHost& x) : h (x) { h.muteUndo (true); } ~UndoMute() { h.muteUndo (false); } } undoMute (host);
+    struct Loading { bool& b; Loading (bool& x) : b (x) { b = true; } ~Loading() { b = false; } } loadingFlag (inLoad);
+    if (bank != slotBank) { for (auto& sg : slotSig) sg.clear(); slotBank = bank; }   // autre bank : ses presets se chargent
+    juce::String err;
+    const bool fresh = (host.slotsPresent() & (1 << k)) == 0 || slotSig[k] != presetSig (idx);
+    if (fresh && ! buildSlot (k, idx, err) && (host.slotsPresent() & (1 << k)) == 0) { say (label (idx) + " : " + err, 5000.0); return false; }
+    const int prev = host.slotActive();
+    if (! host.slotActivate (k)) { say (label (idx) + " : preloaded preset not found", 4000.0); return false; }
+    if (prev >= 0 && prev != k) slotLeft[prev] = juce::Time::getMillisecondCounterHiRes();   // ses queues continuent
+    slotLeft[k] = 0.0;
+    refreshNow();
+    cur = idx;
+    viewBank = bank;
+    mapStomps (p);
+    if (fresh && p.saved) finishOnStates (p);
+    swSeen.clear();
+    sigLoaded = signature();
+    sigPending = true;
+    if (p.saved && needsFill (idx)) { fillIdx = idx; fillAt = juce::Time::getMillisecondCounterHiRes() + 1500.0; }
+    if (p.semi >= 0 && semiApply) semiApply (p.semi);
+    const int ms = (int) std::lround (juce::Time::getMillisecondCounterHiRes() - t0);
+    if (err.isNotEmpty()) say (label (idx) + " : " + err, 5000.0);
+    else say (label (idx) + "  " + juce::String (ms) + " ms  preloaded" + (fresh ? "  (track built)" : ""), 4000.0);
+    changed();
+    return true;
+}
+
+void OctopusEngine::preloadTick()
+{
+    if (! ready) return;
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (! preloadInit)
+    {
+        if (++preloadWait < 15) return;                          // l'état du projet a le temps d'arriver (0,5 s)
+        preloadInit = true;
+        const int present = host.slotsPresent();
+        if (present == 0) { if (preload) { preload = false; setPreload (true); } return; }
+        // pistes cachées retrouvées avec le projet : reprises telles quelles
+        preload = true;
+        const int idx = cur >= 0 ? cur : (slotBank >= 0 ? slotBank : viewBank) * kSlots;
+        if (slotBank < 0) slotBank = idx / kSlots;
+        for (int k = 0; k < kSlots; ++k) slotSig[k] = (present & (1 << k)) != 0 ? presetSig (slotBank * kSlots + k) : juce::String();
+        if (idx / kSlots == slotBank && (present & (1 << (idx % kSlots))) != 0 && host.slotActivate (idx % kSlots))
+        {
+            refreshNow(); cur = idx; mapStomps (presets[(size_t) idx]); sigLoaded = signature(); changed();
+        }
+        else loadPreloaded (idx);
+        return;
+    }
+    if (! preload) return;
+    const int act = host.slotActive();
+    // queues de l'ancien preset finies : plus aucun calcul pour lui
+    for (int k = 0; k < kSlots; ++k)
+        if (k != act && slotLeft[k] > 0.0 && now - slotLeft[k] > kSpillMs) { host.slotProcessing (k, false); slotLeft[k] = 0.0; }
+    if (slotBank < 0) return;
+    // preset en cours remplacé (coller, effacer, importer...) : sa piste est reconstruite
+    if (act >= 0 && cur >= 0 && cur / kSlots == slotBank && cur % kSlots == act && slotSig[act].isNotEmpty() && slotSig[act] != presetSig (cur))
+    {
+        slotSig[act].clear();
+        loadPreloaded (cur);
+        return;
+    }
+    // les autres presets de la bank : une piste construite à la fois, en arrière-plan
+    if (++buildTick % 10 != 0) return;
+    const int present = host.slotsPresent();
+    for (int k = 0; k < kSlots; ++k)
+    {
+        if (k == act) continue;
+        const int idx = slotBank * kSlots + k;
+        if ((present & (1 << k)) != 0 && slotSig[k] == presetSig (idx)) continue;
+        host.muteUndo (true);
+        juce::String err;
+        buildSlot (k, idx, err);
+        host.muteUndo (false);
+        refreshNow();
+        int n = 0; for (int j = 0; j < kSlots; ++j) n += slotSig[j].isNotEmpty() ? 1 : 0;
+        say ("Bank " + juce::String (slotBank + 1) + " : presets loaded " + juce::String (n) + " / " + juce::String (kSlots)
+             + (err.isNotEmpty() ? "  (" + label (idx) + " : " + err + ")" : ""), 2500.0);
+        return;
+    }
+}
+
+bool OctopusEngine::setPreload (bool on)
+{
+    if (on == preload) return true;
+    juce::String err;
+    struct UndoMute { ChainHost& h; UndoMute (ChainHost& x) : h (x) { h.muteUndo (true); } ~UndoMute() { h.muteUndo (false); } } undoMute (host);
+    if (on)
+    {
+        if (! host.slotsAvailable()) { say ("Pre-loaded presets : not available here (REAPER track FX only)", 5000.0); return false; }
+        if (! routingChecked) routingChecked = installRouting();
+        juce::StringArray live; int liveSelf = 0;
+        if (! host.capture (live, liveSelf, err)) { say ("Pre-loaded presets : " + err, 5000.0); return false; }
+        const int idx = cur >= 0 ? cur : viewBank * kSlots;
+        const int k = idx % kSlots;
+        for (auto& sg : slotSig) sg.clear();
+        slotBank = idx / kSlots;
+        // le preset en cours part de la chaîne telle qu'elle est (réglages non enregistrés compris)
+        if (! host.slotBuild (k, label (idx), live, liveSelf, err)) { host.slotsDrop(); slotBank = -1; say ("Pre-loaded presets : " + err, 5000.0); return false; }
+        slotSig[k] = presetSig (idx);
+        for (int i = host.count(); --i >= 0;) if (! host.info (i).isSelf) host.remove (i);     // la piste d'Octopus se vide
+        preload = true; preloadInit = true;
+        if (! host.slotActivate (k)) { say ("Pre-loaded presets : preset track not found", 5000.0); return false; }
+        refreshNow();
+        cur = idx; viewBank = slotBank;
+        mapStomps (presets[(size_t) idx]);
+        sigLoaded = signature();
+        say ("Pre-loaded presets ON : bank " + juce::String (slotBank + 1) + " loading", 4000.0);
+        changed();
+        return true;
+    }
+    // retour au mode normal : la chaîne jouée revient sur la piste d'Octopus
+    juce::StringArray live; int liveSelf = 0;
+    const bool got = host.capture (live, liveSelf, err);
+    host.slotsDrop();
+    preload = false; slotBank = -1;
+    for (auto& sg : slotSig) sg.clear();
+    refreshNow();
+    if (got && ! live.isEmpty())
+    {
+        juce::Array<EntryInsert> ins;
+        for (int i = 0; i < live.size(); ++i) ins.add ({ live[i], i < liveSelf ? i : i + 1 });
+        host.insertEntries (ins, err);
+    }
+    refreshNow();
+    sigLoaded = signature();
+    say (err.isEmpty() ? juce::String ("Pre-loaded presets OFF") : "Pre-loaded presets OFF : " + err, 4000.0);
+    changed();
+    return true;
 }

@@ -105,6 +105,18 @@ public:
     virtual void dropParked (const juce::String& /*guid*/) {}                         // retiré de la réserve (détruit)
     virtual void parkedList (juce::StringArray& /*guids*/, juce::StringArray& /*names*/) {}
 
+    // v1.18.118 : presets pré-chargés. Chaque preset de la bank est chargé sur sa propre piste cachée (« emplacement »),
+    // qui reçoit le son de la piste d'Octopus par un envoi. L'emplacement actif est celui qu'on entend ET celui que
+    // pilote Octopus (toutes les autres fonctions de ChainHost agissent alors sur sa chaîne). Un petit effet JS
+    // « Nine Hands Slot » y tient la place d'Octopus (isSelf), à la position d'Octopus dans le preset.
+    virtual bool slotsAvailable() { return false; }
+    virtual bool slotBuild (int /*slot*/, const juce::String& /*label*/, const juce::StringArray& /*entries*/, int /*selfPos*/, juce::String& error) { error = "not available"; return false; }
+    virtual bool slotActivate (int /*slot*/) { return false; }              // envoi ouvert vers cet emplacement, les autres fermés
+    virtual void slotProcessing (int /*slot*/, bool /*on*/) {}             // effets de l'emplacement calculés ou non (queues finies)
+    virtual void slotsDrop() {}                                             // emplacements supprimés, retour à la piste d'Octopus
+    virtual int  slotsPresent() { return 0; }                               // emplacements existants (bit k = emplacement k)
+    virtual int  slotActive() const { return -1; }
+
     // presets du plugin : probe = lire aussi les noms (REAPER ne donne que le nombre : chaque preset est chargé
     // un instant puis l'état exact du plugin est rétabli)
     virtual PluginPresets presets (int index, bool probe) = 0;
