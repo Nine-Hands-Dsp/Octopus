@@ -113,16 +113,39 @@ namespace Routing
         }
     }
 
+    // v1.18.118 : repère d'un preset pré-chargé (piste cachée) : tient la place d'Octopus dans la chaîne et ouvre / ferme
+    // le son en douceur (rampe de ~4 ms : aucun clic au changement de preset, les queues de l'ancien preset continuent)
+    inline const char* slotFile() { return "nh_slot.jsfx"; }
+    inline juce::String slotSource()
+    {
+        juce::String pins;
+        for (int c = 1; c <= kChannels; ++c) pins << "in_pin:" << c << "\n";
+        for (int c = 1; c <= kChannels; ++c) pins << "out_pin:" << c << "\n";
+        return "desc:Nine Hands Slot\n// Octopus (NINE HANDS | DSP) : place d'Octopus dans un preset pré-chargé, ouvre / ferme le son en douceur.\n"
+               "//tags: utility routing\nslider1:0<0,1,1{Closed,Open}>Open\n" + pins + "options:no_meter\n"
+               "@init\ng = slider1; k = 1 - exp (-1 / (0.004 * srate));\n"
+               "@slider\nk = 1 - exp (-1 / (0.004 * srate));\n"
+               "@sample\ng += (slider1 - g) * k;\nspl0 *= g; spl1 *= g;\n";
+    }
+    // entrée de chaîne (format de REAPER) du repère, fermé
+    inline juce::String slotEntry()
+    {
+        juce::String v ("0");
+        for (int i = 1; i < 64; ++i) v << " -";
+        return "BYPASS 0 0 0\n<JS \"NINE HANDS/Routing/" + juce::String (slotFile()) + "\" \"\"\n" + v + "\n>\nFLOATPOS 0 0 0 0\nWAK 0 0\n";
+    }
+    inline bool isSlotMarker (const juce::String& name) { const auto n = name.toLowerCase(); return n.contains ("nine hands slot") || n.contains ("nh_slot"); }
+
     // écrit (ou met à jour) les quatre effets JS dans le dossier donné ; false si impossible
     inline bool install (const juce::File& folder)
     {
         if (folder == juce::File()) return false;
         if (! folder.isDirectory() && ! folder.createDirectory()) return false;
         bool ok = true;
-        for (int r = split; r <= merge; ++r)
+        for (int r = split; r <= merge + 1; ++r)
         {
-            const auto f = folder.getChildFile (fileName (r));
-            const auto src = source (r);
+            const auto f = folder.getChildFile (r <= merge ? juce::String (fileName (r)) : juce::String (slotFile()));
+            const auto src = r <= merge ? source (r) : slotSource();
             if (! f.existsAsFile() || f.loadFileAsString() != src) ok = f.replaceWithText (src, false, false, "\n") && ok;
         }
         return ok;

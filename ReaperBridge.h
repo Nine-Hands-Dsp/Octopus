@@ -64,6 +64,13 @@ public:
     bool unparkFx (const juce::String& guid, int at) override;
     void dropParked (const juce::String& guid) override;
     void parkedList (juce::StringArray& guids, juce::StringArray& names) override;
+    bool slotsAvailable() override;
+    bool slotBuild (int slot, const juce::String& label, const juce::StringArray& entries, int selfPos, juce::String& error) override;
+    bool slotActivate (int slot) override;
+    void slotProcessing (int slot, bool on) override;
+    void slotsDrop() override;
+    int  slotsPresent() override;
+    int  slotActive() const override { return slotWanted; }
 
 private:
     struct Api;                               // pointeurs vers les fonctions de l'API de REAPER
@@ -92,6 +99,17 @@ private:
     void* cacheTrack (bool create);                     // v1.18.112 : piste cachée de la réserve de plugins
     juce::String guidOf (void* tr, int raw);
     int findGuid (void* tr, const juce::String& guid);
+    // v1.18.118 : presets pré-chargés
+    void* home = nullptr;                               // piste d'Octopus (track = piste de l'emplacement actif)
+    juce::String selfGuid;                              // identifiant de cet Octopus (noms des pistes cachées)
+    int slotWanted = -1;                                // emplacement piloté, -1 = la piste d'Octopus
+    void* slotCache[8] {};
+    juce::String slotName (int k) const;
+    void* slotTrack (int k);
+    int  markerIndex (void* tr);
+    int  sendIndex (void* dest);
+    void relocate();                                    // retrouve « soi » (Octopus ou le repère) après un changement de chaîne
+    void setSlotOpen (void* tr, bool open);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ReaperBridge)
 };

@@ -1,5 +1,14 @@
 # Octopus — changelog
 
+## 1.18.118 (19 déc. 2026)
+- Presets pré-chargés (nouveau, au choix, désactivé par défaut : clic droit > Preset switching > Pre-loaded presets). Chaque preset de la bank en cours est chargé une fois pour toutes sur sa propre piste cachée, juste sous la piste d'Octopus (dans le même dossier), qui lui envoie le son. Changer de preset ne charge ni ne règle plus aucun plugin : Octopus ouvre le son du nouveau preset et ferme celui de l'ancien. Changement instantané, quelles que soient les deux chaînes (autres pédales, autres captures).
+- Pas de clic : un petit effet JS « Nine Hands Slot » tient la place d'Octopus dans chaque preset et ouvre / ferme le son en 4 ms. Les queues (delay, reverb) de l'ancien preset continuent de sonner ; 6 s plus tard, REAPER cesse de le calculer (aucun calcul pour les presets qui ne jouent pas).
+- Octopus affiche et pilote la chaîne du preset joué (ajout, déplacement, voies parallèles, STOMP, MIDI...). Un preset modifié sans être enregistré garde ses réglages tant que la bank reste chargée. Enregistrer à sa place ne recharge rien ; enregistrer ailleurs donne une piste au nouveau preset et rend à l'ancien son réglage enregistré.
+- Changement de bank : le preset demandé est chargé tout de suite, les 5 autres en arrière-plan (ligne d'état « presets loaded n / 6 »).
+- Projet rouvert : les pistes cachées sont reprises telles quelles, rien n'est rechargé. Désactiver l'option remet la chaîne jouée sur la piste d'Octopus et supprime les pistes cachées.
+- La réserve de plugins n'est pas utilisée avec les presets pré-chargés.
+- Tests du simulateur REAPER (18 nouveaux) : activation, chargement de la bank en arrière-plan, changement sans aucun plugin chargé ni réglé, queues puis arrêt du calcul après 6 s, édition et enregistrement, preset vide, changement de bank avec voies parallèles, bibliothèque relue sans reconstruction, projet rouvert, fin de dossier, retour au mode normal.
+
 ## 1.18.117 (19 déc. 2026)
 - Changement de preset : le temps restant passé dans Octopus (« octo » sur la ligne d'état, ~95 ms sur une chaîne avec deux Ampire) venait des textes géants des gros plugins. Le cache de la 1.18.116 mesurait la longueur de ces textes (~240 Ko parcourus) à chaque consultation, et la vérification de capture calculait une empreinte de tout l'état d'Ampire (~180 Ko) à chaque comparaison. Les deux sont maintenant retrouvés directement, sans relire le texte. Simulateur, blocs de 240 Ko : 1A ↔ 1B en ~3 ms (10,8 ms avant).
 - Fichiers des effets JS de routage (Split / Path / Merge) vérifiés une fois par session, plus relus sur le disque à chaque changement de preset.

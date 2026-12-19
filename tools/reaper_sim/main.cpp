@@ -30,7 +30,9 @@ struct FakeFx
 static const juce::StringArray kFactoryPresets { "Default", "Bright", "Dark" };
 static const juce::StringArray kUserPresets { "My lead" };
 static juce::File gUserIni;
-struct FakeTrack { String name; std::vector<FakeFx> fx, rec; int recArm = 0, nchan = 2; std::map<String, double> info; };
+struct FakeTrack;
+struct FakeSend { FakeTrack* dest = nullptr; std::map<String, double> v; };
+struct FakeTrack { String name; std::vector<FakeFx> fx, rec; int recArm = 0, nchan = 2; std::map<String, double> info; std::vector<FakeSend> sends; };
 static juce::File gResource;              // dossier de ressources de REAPER simulé (effets JS de routage)
 static int gPlayState = 0;
 
@@ -97,6 +99,18 @@ static FakeFx parseFx (const String& e)
 {
     FakeFx f;
     f.name = ChainChunk::displayName (e);
+    if (ChainChunk::typeLine (e).startsWith ("<JS"))                // vrai format de REAPER : curseurs sur la ligne suivante
+    {
+        f.name = "JS:" + f.name;
+        f.enabled = ! ChainChunk::bypassed (e);
+        f.params.clear();
+        for (auto& v : ChainChunk::jsSliders (e)) if (v != "-") f.params.push_back (v.getDoubleValue());
+        juce::StringArray l; l.addLines (e);
+        for (auto& raw : l) if (raw.trim().startsWith ("FXID ")) f.guid = raw.trim().fromFirstOccurrenceOf ("FXID ", false, false).trim();
+        if (f.guid.isEmpty()) f.guid = newGuid();
+        f.serial = gSerial++;
+        return f;
+    }
     f.enabled = ! ChainChunk::bypassed (e);
     f.offline = ChainChunk::offline (e);
     juce::StringArray l; l.addLines (e);
@@ -196,7 +210,22 @@ namespace api
         dc.insert (dc.begin() + dfx, f);
     }
     void TrackFX_Show (void* t, int fx, int flag) { if (auto* f = fxAt (t, fx)) f->open = flag == 3; }
-    double GetMediaTrackInfo_Value (void* t, const char* p) { return String (p) == "I_RECARM" ? (double) T (t)->recArm : String (p) == "I_NCHAN" ? (double) T (t)->nchan : 0.0; }
+    double GetMediaTrackInfo_Value (void* t, const char* p)
+    {
+        const String k (p);
+        if (k == "I_RECARM") return (double) T (t)->recArm;
+        if (k == "I_NCHAN") return (double) T (t)->nchan;
+        if (k == "IP_TRACKNUMBER") { for (size_t i = 0; i < gTracks.size(); ++i) if (gTracks[i].get() == t) return (double) i + 1; return 0.0; }
+        auto it = T (t)->info.find (k);
+        if (it != T (t)->info.end()) return it->second;
+        return (k == "I_FXEN" || k == "B_MAINSEND" || k == "B_SHOWINTCP" || k == "B_SHOWINMIXER") ? 1.0 : 0.0;
+    }
+    // v1.18.118 : envois entre pistes
+    int CreateTrackSend (void* t, void* d) { T (t)->sends.push_back ({ T (d), {} }); return (int) T (t)->sends.size() - 1; }
+    bool RemoveTrackSend (void* t, int, int i) { auto& v = T (t)->sends; if (i < 0 || i >= (int) v.size()) return false; v.erase (v.begin() + i); return true; }
+    int GetTrackNumSends (void* t, int cat) { return cat == 0 ? (int) T (t)->sends.size() : 0; }
+    void* GetSetTrackSendInfo (void* t, int, int i, const char* p, void*) { auto& v = T (t)->sends; return i >= 0 && i < (int) v.size() && String (p) == "P_DESTTRACK" ? (void*) v[(size_t) i].dest : nullptr; }
+    bool SetTrackSendInfo_Value (void* t, int, int i, const char* p, double x) { auto& v = T (t)->sends; if (i < 0 || i >= (int) v.size()) return false; v[(size_t) i].v[String (p)] = x; return true; }
     bool SetMediaTrackInfo_Value (void* t, const char* p, double v) { if (String (p) == "I_NCHAN") { T (t)->nchan = (int) v; return true; } T (t)->info[String (p)] = v; return true; }
     bool GetSetMediaTrackInfo_String (void* t, const char* p, char* s, bool set)
     {
@@ -227,7 +256,11 @@ namespace api
         return true;
     }
     void InsertTrackInProject (void*, int idx, int) { auto t = std::make_unique<FakeTrack>(); t->name = "Track " + String (idx + 1); gTracks.insert (gTracks.begin() + juce::jlimit (0, (int) gTracks.size(), idx), std::move (t)); }
-    void DeleteTrack (void* t) { for (size_t i = 0; i < gTracks.size(); ++i) if (gTracks[i].get() == t) { gTracks.erase (gTracks.begin() + (long) i); return; } }
+    void DeleteTrack (void* t)
+    {
+        for (auto& o : gTracks) { auto& v = o->sends; v.erase (std::remove_if (v.begin(), v.end(), [t] (const FakeSend& x) { return x.dest == t; }), v.end()); }
+        for (size_t i = 0; i < gTracks.size(); ++i) if (gTracks[i].get() == t) { gTracks.erase (gTracks.begin() + (long) i); return; }
+    }
     void* GetTrack (void*, int i) { return i >= 0 && i < (int) gTracks.size() ? gTracks[(size_t) i].get() : nullptr; }
     int CountTracks (void*) { return (int) gTracks.size(); }
     bool EnumInstalledFX (int i, const char** n, const char** id)
@@ -346,7 +379,8 @@ public:
             F(guidToString), F(TrackFX_GetNumParams), F(TrackFX_GetParamName), F(TrackFX_GetFormattedParamValue), F(TrackFX_GetParamNormalized),
             F(TrackFX_SetParamNormalized), F(TrackFX_AddByName), F(TrackFX_Delete), F(TrackFX_CopyToTrack), F(TrackFX_Show), F(GetTrackName),
             F(ValidatePtr2), F(Undo_BeginBlock2), F(Undo_EndBlock2), F(PreventUIRefresh), F(GetTrackStateChunk), F(SetTrackStateChunk),
-            F(InsertTrackInProject), F(DeleteTrack), F(GetTrack), F(CountTracks), F(EnumInstalledFX), F(GetAppVersion), F(GetMediaTrackInfo_Value), F(GetPlayStateEx), F(SetMediaTrackInfo_Value), F(GetResourcePath), F(GetSetMediaTrackInfo_String)
+            F(InsertTrackInProject), F(DeleteTrack), F(GetTrack), F(CountTracks), F(EnumInstalledFX), F(GetAppVersion), F(GetMediaTrackInfo_Value), F(GetPlayStateEx), F(SetMediaTrackInfo_Value), F(GetResourcePath), F(GetSetMediaTrackInfo_String),
+            F(CreateTrackSend), F(RemoveTrackSend), F(GetTrackNumSends), F(GetSetTrackSendInfo), F(SetTrackSendInfo_Value)
             #undef F
         };
         auto it = m.find (name);
@@ -910,6 +944,137 @@ int main()
         gStateSets = 0;
         eng.load (40); eng.load (41); eng.load (40);
         check (gStateSets == 0 && look() == want40, "ancienne bibliothèque : après un passage sur chaque preset, plus aucun état rechargé (" + String (gStateSets) + ")");
+        gParent = nullptr;
+    }
+
+    // ---- v1.18.118 : presets pré-chargés (chaque preset de la bank sur sa piste cachée)
+    {
+        gParent = &tr;
+        eng.setMode (OctopusEngine::presetMode);
+        tr.fx.clear(); tr.rec.clear(); tr.sends.clear(); tr.info.clear();
+        auto o = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); o.token = &token; tr.fx.push_back (o);
+        tr.fx.push_back (makeFx ("VST3: Doorn (NINE HANDS | DSP)"));
+        tr.fx.push_back (makeFx ("VST3: Pipeline (NINE HANDS | DSP)"));
+        eng.refreshNow(); eng.save (48);                                // 9A
+        tr.fx.erase (tr.fx.begin() + 1, tr.fx.end());
+        for (auto* n : { "VST3: CHROMA (NINE HANDS | DSP)", "VST3: ReaEQ (Cockos)", "VST3: Holyverb (NINE HANDS | DSP)" }) tr.fx.push_back (makeFx (n));
+        tr.fx[2].enabled = false;
+        eng.refreshNow(); eng.save (49);                                // 9B
+        eng.clear (50);                                                 // 9C vide
+        eng.load (48);
+        auto slotOf = [&] (int k) -> FakeTrack* { for (auto& t : gTracks) if (t->name.startsWith ("Octopus preset " + String (k + 1) + " ")) return t.get(); return nullptr; };
+        auto sendTo = [&] (FakeTrack* d) -> FakeSend* { for (auto& sd : tr.sends) if (sd.dest == d) return &sd; return nullptr; };
+        auto on = [] (FakeTrack* t, const char* k) { auto it = t->info.find (k); return it == t->info.end() || it->second > 0.5; };
+        // ce qu'on entend : la piste d'Octopus ne sort plus directement ; un seul envoi ouvert vers une piste calculée
+        // dont le repère est ouvert
+        auto heard = [&]() -> String
+        {
+            if (on (&tr, "B_MAINSEND")) return "home";
+            String r; int open = 0;
+            for (auto& sd : tr.sends)
+            {
+                auto mu = sd.v.find ("B_MUTE");
+                if ((mu != sd.v.end() && mu->second > 0.5) || ! on (sd.dest, "I_FXEN")) continue;
+                bool mo = false; juce::StringArray n;
+                for (auto& f : sd.dest->fx)
+                    if (f.name.contains ("nh_slot")) mo = ! f.params.empty() && f.params[0] > 0.5;
+                    else n.add (FxCat::shortName (f.name) + (f.enabled ? "" : "(off)"));
+                if (mo) { ++open; r = n.joinIntoString (" "); }
+            }
+            return open == 1 ? r : "open=" + String (open);
+        };
+        const bool okOn = eng.setPreload (true);
+        check (okOn && tr.fx.size() == 1 && tr.fx[0].token != nullptr && slotOf (0) != nullptr && slotOf (0)->info["B_SHOWINTCP"] == 0.0
+               && slotOf (0)->nchan == 8 && heard() == "Doorn Pipeline" && eng.blocks().size() == 2 && eng.preloadOn(),
+               "presets pré-chargés : 9A sur sa piste cachée, Octopus seul sur la sienne, on entend : " + heard());
+        for (int t = 0; t < 200; ++t) eng.tick();
+        int built = 0; for (int k = 0; k < 6; ++k) built += slotOf (k) != nullptr ? 1 : 0;
+        check (built == 6 && slotOf (1)->fx.size() == 4 && slotOf (2)->fx.size() == 1 && ! on (slotOf (1), "I_FXEN"),
+               "les 6 presets de la bank chargés en arrière-plan, non calculés (" + String (built) + ")");
+        auto serials = [&] { String r; for (int k = 0; k < 6; ++k) if (auto* t = slotOf (k)) for (auto& f : t->fx) r << f.serial << ","; return r; };
+        const auto before = serials(); const auto nTracks = gTracks.size();
+        gStateSets = 0;
+        eng.load (49);
+        const auto msg = eng.message();
+        check (heard() == "CHROMA ReaEQ(off) Holyverb" && gStateSets == 0 && gTracks.size() == nTracks && serials() == before && msg.contains ("preloaded"),
+               "9A -> 9B : aucun plugin chargé ni réglé, on entend " + heard() + " (" + msg + ")");
+        auto* a = slotOf (0);
+        auto* sa = sendTo (a);
+        check (on (a, "I_FXEN") && sa != nullptr && sa->v["B_MUTE"] < 0.5 && a->fx[0].params[0] < 0.5,
+               "9A : repère fermé, encore calculé (ses queues continuent)");
+        check (eng.blocks().size() == 3 && eng.chain().getReference (eng.blocks()[1]).original.contains ("ReaEQ") && ! eng.chain().getReference (eng.blocks()[1]).enabled,
+               "Octopus affiche et pilote la chaîne de 9B");
+        eng.toggle (eng.blocks()[1]);
+        check (slotOf (1)->fx[2].enabled && heard() == "CHROMA ReaEQ Holyverb", "ReaEQ allumé depuis Octopus : sur la piste de 9B");
+        eng.load (48);
+        check (heard() == "Doorn Pipeline", "retour à 9A : " + heard());
+        eng.load (49);
+        check (heard() == "CHROMA ReaEQ Holyverb", "9B garde son réglage non enregistré tant que la bank est chargée");
+        eng.load (48);
+        juce::Thread::sleep (6200);
+        eng.tick();
+        auto* sb = sendTo (slotOf (1));
+        check (! on (slotOf (1), "I_FXEN") && sb != nullptr && sb->v["B_MUTE"] > 0.5 && heard() == "Doorn Pipeline",
+               "6 s après : 9B n'est plus calculé et ne reçoit plus le son");
+        eng.load (50);
+        check (heard().isEmpty() && eng.blocks().isEmpty(), "9C vide : rien n'est entendu, écran vide");
+        eng.addFx ({ "VST3: Doorn (NINE HANDS | DSP)", "" }, 0);
+        check (slotOf (2)->fx.size() == 2 && heard() == "Doorn", "effet ajouté dans 9C : sur sa piste");
+        const auto dS = slotOf (2)->fx[1].serial;
+        eng.save (50);
+        for (int t = 0; t < 40; ++t) eng.tick();
+        check (slotOf (2)->fx.size() == 2 && slotOf (2)->fx[1].serial == dS && heard() == "Doorn", "9C enregistré à sa place : rien n'est rechargé");
+        eng.toggle (eng.blocks()[0]);                                   // Doorn coupé, puis enregistré en 9D
+        eng.save (51);
+        for (int t = 0; t < 60; ++t) eng.tick();
+        check (heard() == "Doorn(off)" && slotOf (3)->fx.size() == 2 && slotOf (2)->fx[1].enabled && eng.current() == 51,
+               "enregistré en 9D : 9D a sa piste et joue, 9C revient à son preset enregistré");
+        // projet rouvert : pistes cachées reprises telles quelles
+        const auto snap = serials(); const auto nt = gTracks.size();
+        eng.fromTree (eng.toTree());
+        for (int t = 0; t < 40; ++t) eng.tick();
+        check (eng.preloadOn() && serials() == snap && gTracks.size() == nt && heard() == "Doorn(off)", "projet rouvert : presets pré-chargés repris sans rien recharger");
+        // bibliothèque relue à l'identique (autre Octopus, redémarrage) : rien n'est reconstruit
+        {
+            const auto sn = serials();
+            eng.replacePresets (eng.banksTree());
+            for (int t = 0; t < 60; ++t) eng.tick();
+            check (serials() == sn, "bibliothèque relue à l'identique : aucune piste reconstruite");
+        }
+        // preset en cours effacé : sa piste est reconstruite (vide)
+        eng.clear (51);
+        for (int t = 0; t < 5; ++t) eng.tick();
+        check (heard() == "Doorn(off)" && eng.current() == -1, "preset en cours effacé : la chaîne reste jouée, plus de preset en cours (comme sans pré-chargement)");
+        eng.load (50);
+        // changement de bank : bank 7 (presets à voies parallèles 7E / 7F = 40 / 41 du test précédent)
+        eng.load (40);
+        for (int t = 0; t < 200; ++t) eng.tick();
+        String lanes; for (auto& f : slotOf (4)->fx) lanes << FxCat::shortName (f.name) << " ";
+        const auto bLanes = serials();
+        eng.load (41); eng.load (40); eng.load (41);
+        check (eng.current() == 41 && serials() == bLanes && slotOf (4)->nchan == 8 && heard().contains ("Pipeline") && eng.groups().size() == 1,
+               "autre bank (voies parallèles) : presets rechargés une fois, puis 7E <-> 7F sans rien charger : " + heard());
+        eng.load (48);
+        for (int t = 0; t < 200; ++t) eng.tick();
+        eng.load (49);
+
+        // retour au mode normal : la chaîne jouée revient sur la piste d'Octopus
+        eng.setPreload (false);
+        bool any = false; for (int k = 0; k < 6; ++k) any |= slotOf (k) != nullptr;
+        check (! any && on (&tr, "B_MAINSEND") && tr.sends.empty() && names (tr) == "[OCTO] > CHROMA > ReaEQ(off) > Holyverb" && ! eng.preloadOn(),
+               "presets pré-chargés OFF : pistes cachées supprimées, chaîne revenue : " + names (tr));
+        // piste d'Octopus en fin de dossier : la fin de dossier passe à la dernière piste cachée, et revient ensuite
+        tr.info["I_FOLDERDEPTH"] = -1.0;
+        eng.setPreload (true);
+        for (int t = 0; t < 200; ++t) eng.tick();
+        double depthSum = 0.0; FakeTrack* last = nullptr; int inFolder = 0;
+        for (size_t i = 0; i < gTracks.size(); ++i)
+            if (gTracks[i].get() == &tr || gTracks[i]->name.startsWith ("Octopus preset ")) { depthSum += gTracks[i]->info["I_FOLDERDEPTH"]; last = gTracks[i].get(); ++inFolder; }
+        check (inFolder == 7 && depthSum == -1.0 && last != nullptr && last->info["I_FOLDERDEPTH"] == -1.0 && tr.info["I_FOLDERDEPTH"] == 0.0,
+               "piste d'Octopus en fin de dossier : les 6 pistes cachées restent dans le dossier");
+        eng.setPreload (false);
+        check (tr.info["I_FOLDERDEPTH"] == -1.0 && names (tr) == "[OCTO] > CHROMA > ReaEQ(off) > Holyverb", "fin de dossier rendue à la piste d'Octopus");
+        tr.info.erase ("I_FOLDERDEPTH");
         gParent = nullptr;
     }
 

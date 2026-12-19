@@ -4796,7 +4796,11 @@ private:
         // v1.18.112 : réserve de plugins (plugins retirés par un preset gardés chargés et coupés, sur une piste cachée)
         {
             PopupMenu rs;
-            rs.addItem (650, "Keep removed plug-ins loaded (instant preset changes)", true, eng.reserveOn);
+            // v1.18.118 : presets pré-chargés
+            rs.addItem (653, "Pre-loaded presets (instant, every preset of the bank stays loaded)", true, eng.preloadOn());
+            rs.addItem (654, "Each preset on its own hidden track, tails ring on when switching", false);
+            rs.addSeparator();
+            rs.addItem (650, "Keep removed plug-ins loaded (instant preset changes)", ! eng.preloadOn(), eng.reserveOn);
             rs.addItem (651, "Empty the reserve (" + String (eng.reserveCount()) + " plug-in" + (eng.reserveCount() > 1 ? "s" : "") + ")",
                         eng.reserveOn && eng.reserveCount() > 0);
             rs.addSeparator();
@@ -4820,6 +4824,7 @@ private:
                 sp->eng.say (on ? "Plug-in reserve ON : removed plug-ins stay loaded" : "Plug-in reserve OFF (emptied)");
             }
             else if (r == 651) { sp->eng.emptyReserve(); sp->eng.say ("Plug-in reserve emptied"); }
+            else if (r == 653) sp->eng.setPreload (! sp->eng.preloadOn());
             else if (! sp->handleMidi (r)) sp->handleSize (r);
         });
     }
