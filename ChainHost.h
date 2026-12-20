@@ -100,6 +100,7 @@ public:
     // v1.18.120 : la réserve de plugins (1.18.112) est remplacée par les presets pré-chargés ; sa piste cachée, si un
     // projet en a encore une, est supprimée
     virtual void dropLegacyCache() {}
+    virtual void tidyWindowTitles() {}                                  // v1.18.127 : fenêtres des effets titrées du seul nom de l'effet
 
     // v1.18.118 : presets pré-chargés. Chaque preset de la bank est chargé sur sa propre piste cachée (« emplacement »),
     // qui reçoit le son de la piste d'Octopus par un envoi. L'emplacement actif est celui qu'on entend ET celui que

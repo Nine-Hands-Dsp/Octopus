@@ -61,6 +61,7 @@ public:
     bool setFxState (int index, const juce::String& key, const juce::String& data) override;
     juce::Array<InstalledFx> installed() override;
     void dropLegacyCache() override;
+    void tidyWindowTitles() override;
     bool slotsAvailable() override;
     bool slotBuild (int slot, const juce::String& label, const juce::StringArray& entries, int selfPos, juce::String& error) override;
     bool slotActivate (int slot) override;

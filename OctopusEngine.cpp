@@ -57,6 +57,7 @@ void OctopusEngine::tick()
     if (pendingFs >= 0 && juce::Time::getMillisecondCounterHiRes() - pendingAt >= kComboMs) pendingFs = -1;   // plus de double appui possible
     if (fillIdx >= 0 && juce::Time::getMillisecondCounterHiRes() >= fillAt) { const int f = fillIdx; fillIdx = -1; fillStates (f); }
     preloadTick();                                                             // v1.18.118
+    if (tickCount % 8 == 3) host.tidyWindowTitles();                          // v1.18.127 : titres des fenêtres d'effets
     if (! msg.isEmpty() && juce::Time::getMillisecondCounterHiRes() >= msgUntil) { msg = {}; ++gen; }
 }
 

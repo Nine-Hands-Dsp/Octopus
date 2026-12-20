@@ -141,4 +141,19 @@ namespace wiga
             [impl->window setFrame: [impl->window frameRectForContentRect: r] display: YES];
         }
     }
+
+    // v1.18.127 : titre de la fenêtre flottante d'un effet (HWND SWELL = NSView* de la fenêtre)
+    bool setNativeWindowTitle (void* nativeHandle, const char* utf8Title)
+    {
+        if (nativeHandle == nullptr || utf8Title == nullptr) return false;
+        id obj = (__bridge id) nativeHandle;
+        NSWindow* w = nil;
+        if ([obj isKindOfClass: [NSWindow class]]) w = (NSWindow*) obj;
+        else if ([obj isKindOfClass: [NSView class]]) w = [(NSView*) obj window];
+        if (w == nil) return false;
+        NSString* want = [NSString stringWithUTF8String: utf8Title];
+        if (want == nil || [[w title] isEqualToString: want]) return false;
+        [w setTitle: want];
+        return true;
+    }
 }

@@ -47,4 +47,8 @@ namespace wiga
     private:
         Impl* impl = nullptr;
     };
+
+    // v1.18.127 : titre d'une fenêtre native (fenêtre flottante d'un effet dans REAPER : HWND sous Windows,
+    // HWND SWELL = NSView* sous macOS). Ne change rien si le titre est déjà celui voulu. Renvoie true si changé.
+    bool setNativeWindowTitle (void* nativeHandle, const char* utf8Title);
 }

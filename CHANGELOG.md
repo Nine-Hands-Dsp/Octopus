@@ -1,5 +1,8 @@
 # Octopus — changelog
 
+## 1.18.127 (20 déc. 2026)
+- Fenêtres des effets chargés dans Octopus : le titre ne montre plus que le nom de l'effet (par ex. « VST3: Ampire (NINE HANDS | DSP) »). Les informations ajoutées par REAPER (numéro et nom de piste, dont la piste cachée « Octopus preset N {GUID} » des presets pré-chargés, et la position [5/15]) disparaissent. Vaut pour les effets des presets pré-chargés et pour ceux de la piste d'Octopus en mode STUDIO ; la fenêtre d'Octopus lui-même garde son titre.
+
 ## 1.18.126 (19 déc. 2026)
 - Halos des lettres A-D, des marquages E / F / accordeur et des anneaux des footswitchs deux fois moins larges (7 unités autour des lettres et marquages au lieu de 14, 5 de part et d'autre des anneaux au lieu de 10).
 - Fondu des halos beaucoup plus doux : plat près du tracé puis extinction progressive sans marche, pente nulle au bord (traits emboîtés fins dont les opacités suivent une courbe en S).
