@@ -1,5 +1,9 @@
 # Octopus — changelog
 
+## 1.18.128 (20 déc. 2026)
+- Nom de fabricant « Nine Hands DSP » (au lieu de « NINE HANDS | DSP », que REAPER coupait au « | » et rangeait dans un dossier « NINE HANDS »).
+- Octopus reconnaît les plugins de la marque sous l'ancien et le nouveau nom (« NINE HANDS | DSP », « Studio Wiga », « Nine Hands DSP ») : presets et banks existants, changement de preset rapide, presets pré-chargés, favoris et filtre de la fenêtre d'ajout fonctionnent pendant et après le passage des plugins au nouveau nom.
+
 ## 1.18.127 (20 déc. 2026)
 - Fenêtres des effets chargés dans Octopus : le titre ne montre plus que le nom de l'effet (par ex. « VST3: Ampire (NINE HANDS | DSP) »). Les informations ajoutées par REAPER (numéro et nom de piste, dont la piste cachée « Octopus preset N {GUID} » des presets pré-chargés, et la position [5/15]) disparaissent. Vaut pour les effets des presets pré-chargés et pour ceux de la piste d'Octopus en mode STUDIO ; la fenêtre d'Octopus lui-même garde son titre.
 

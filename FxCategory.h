@@ -58,11 +58,22 @@ namespace FxCat
         return open > 0 ? s.substring (open + 1, s.length() - 1).trim() : juce::String();
     }
 
-    // plugins de la marque : NINE HANDS | DSP, ou NINE HANDS | DSP pour les anciennes versions
+    // plugins de la marque : « Nine Hands DSP » depuis le 20/12/2026 (REAPER coupait « NINE HANDS | DSP » au « | »),
+    // « NINE HANDS | DSP » et « Studio Wiga » pour les versions plus anciennes
     inline bool isOwnVendor (const juce::String& v)
     {
-        return v.equalsIgnoreCase ("NINE HANDS | DSP") || v.equalsIgnoreCase ("Studio Wiga");
+        return v.equalsIgnoreCase ("Nine Hands DSP") || v.equalsIgnoreCase ("NINE HANDS | DSP") || v.equalsIgnoreCase ("Studio Wiga");
     }
+
+    // v1.18.128 : même plugin quel que soit le nom de fabricant de sa version (ancien / nouveau) :
+    // "VST3: Holyverb (NINE HANDS | DSP)" -> "VST3: Holyverb (Nine Hands DSP)" ; ligne <VST "..." d'un état de chaîne aussi
+    inline juce::String canonVendor (const juce::String& s)
+    {
+        if (! s.containsChar ('(')) return s;
+        if (! s.containsIgnoreCase ("(NINE HANDS | DSP)") && ! s.containsIgnoreCase ("(Studio Wiga)")) return s;
+        return s.replace ("(NINE HANDS | DSP)", "(Nine Hands DSP)", true).replace ("(Studio Wiga)", "(Nine Hands DSP)", true);
+    }
+    inline bool sameFxName (const juce::String& a, const juce::String& b) { return a == b || canonVendor (a) == canonVendor (b); }
 
     // "VST3: x" -> "VST3"
     inline juce::String typeOf (const juce::String& full)

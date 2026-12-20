@@ -2249,7 +2249,7 @@ private:
             if (type.endsWith ("I")) continue;                          // instruments (VSTi, VST3i, CLAPi, AUi)
             switch (chip)
             {
-                case 1: if (! favs.contains (f.name)) continue; break;
+                case 1: if (! isFav (f.name)) continue; break;
                 case 2: if (! FxCat::isOwnVendor (FxCat::vendor (f.name))) continue; break;
                 case 3: if (type != "VST3") continue; break;
                 case 4: if (type != "VST" && type != "VST2") continue; break;
@@ -2266,11 +2266,16 @@ private:
 
     // ---- favoris : étoile en bout de ligne (vide / pleine jaune), bouton Favorites dans les filtres
     StringArray favs = OctoSettings::favourites();
+    bool isFav (const String& n) const { for (auto& x : favs) if (FxCat::sameFxName (x, n)) return true; return false; }   // v1.18.128
     static Rectangle<float> starRect (Rectangle<float> item) { return item.withTrimmedLeft (item.getWidth() - 34.0f).reduced (4.0f, 2.0f); }
     void toggleFavourite (const InstalledFx& f)
     {
         favs = OctoSettings::favourites();                 // une autre fenêtre d'Octopus a pu les changer
-        if (favs.contains (f.name)) { favs.removeString (f.name); eng.say (FxCat::shortName (f.name) + " removed from favorites"); }
+        if (isFav (f.name))                                        // v1.18.128 : favori retrouvé quel que soit le nom de fabricant
+        {
+            for (int i = favs.size(); --i >= 0;) if (FxCat::sameFxName (favs[i], f.name)) favs.remove (i);
+            eng.say (FxCat::shortName (f.name) + " removed from favorites");
+        }
         else { favs.add (f.name); eng.say (FxCat::shortName (f.name) + " added to favorites"); }
         OctoSettings::setFavourites (favs);
         if (chip == kChipFavourites) listScroll = jlimit (0, browserMaxScroll(), listScroll);
@@ -2593,7 +2598,7 @@ private:
             if (type.endsWith ("I")) continue;
             switch (c)
             {
-                case 1: if (! favs.contains (f.name)) continue; break;
+                case 1: if (! isFav (f.name)) continue; break;
                 case 2: if (! FxCat::isOwnVendor (FxCat::vendor (f.name))) continue; break;
                 case 3: if (type != "VST3") continue; break;
                 case 4: if (type != "VST" && type != "VST2") continue; break;
@@ -2785,7 +2790,7 @@ private:
         g.drawText (FxCat::typeOf (f.name) + (vend.isNotEmpty() ? "  " + vend : String()), ir.withTrimmedRight (S (40.0f)).removeFromRight (S (166.0f)),
                     Justification::centredRight, true);
         const auto star = starPath (S (starRect (unitRect).withSizeKeepingCentre (17.0f, 17.0f)));   // étoile des favoris
-        if (favs.contains (f.name)) { g.setColour (Colour (0xffffd23f)); g.fillPath (star); }
+        if (isFav (f.name)) { g.setColour (Colour (0xffffd23f)); g.fillPath (star); }
         else { g.setColour (kDim.withAlpha (0.8f)); g.strokePath (star, PathStrokeType (S (1.2f), PathStrokeType::curved)); }
     }
 
