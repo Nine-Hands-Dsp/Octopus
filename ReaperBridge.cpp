@@ -1,6 +1,7 @@
 #include "ReaperBridge.h"
 #include "Routing.h"
 #include "ChainChunk.h"
+#include "WindowMinSize.h"
 #if JUCE_WINDOWS
  #ifndef NOMINMAX
   #define NOMINMAX
@@ -870,6 +871,38 @@ void* ReaperBridge::cacheTrack()
         if (tr != nullptr && tr != home && api->GetSetMediaTrackInfo_String (tr, "P_NAME", buf, false) && name == utf8 (buf)) return tr;
     }
     return nullptr;
+}
+
+// v1.18.127 : les fenêtres flottantes des effets ne montrent que le nom de l'effet. REAPER y ajoute la piste et la
+// position (« Track 2 "Octopus preset 1 {GUID}" [5/15] ») : la piste cachée d'un preset pré-chargé n'a rien à y faire.
+// Fenêtres des effets de la piste d'Octopus et de ses emplacements, vérifiées quelques fois par seconde.
+void ReaperBridge::tidyWindowTitles()
+{
+    if (api == nullptr || api->TrackFX_GetFloatingWindow == nullptr || api->CountTracks == nullptr || api->GetTrack == nullptr) return;
+    auto tidy = [this] (void* tr, int flag)
+    {
+        const int n = flag != 0 && api->TrackFX_GetRecCount != nullptr ? api->TrackFX_GetRecCount (tr) : api->TrackFX_GetCount (tr);
+        for (int i = 0; i < n; ++i)
+            if (tr == home && i == selfRaw) continue;                   // la fenêtre d'Octopus lui-même garde son titre REAPER
+            else if (void* w = api->TrackFX_GetFloatingWindow (tr, i | flag))
+            {
+                char buf[1024] = {};
+                if (api->TrackFX_GetFXName (tr, i | flag, buf, (int) sizeof (buf)) && buf[0] != 0)
+                    wiga::setNativeWindowTitle (w, buf);
+            }
+    };
+    if (home != nullptr) tidy (home, chainFlag);
+    if (selfGuid.isEmpty() || api->GetSetMediaTrackInfo_String == nullptr) return;
+    const int n = api->CountTracks (project);
+    for (int t = 0; t < n; ++t)
+    {
+        auto* tr = api->GetTrack (project, t);
+        if (tr == nullptr || tr == home) continue;
+        char buf[256] = {};
+        if (! api->GetSetMediaTrackInfo_String (tr, "P_NAME", buf, false)) continue;
+        const auto nm = utf8 (buf);
+        if (nm.startsWith ("Octopus preset ") && nm.endsWith (selfGuid)) tidy (tr, 0);
+    }
 }
 
 void ReaperBridge::dropLegacyCache()

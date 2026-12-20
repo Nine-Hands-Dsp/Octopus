@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <algorithm>
+#include <cwchar>
 
 #if defined (_MSC_VER)
  #pragma comment (lib, "comctl32.lib")
@@ -189,6 +190,23 @@ namespace wiga
     }
 }
 
+namespace wiga
+{
+    // v1.18.127 : titre de la fenêtre flottante d'un effet
+    bool setNativeWindowTitle (void* nativeHandle, const char* utf8Title)
+    {
+        auto h = (HWND) nativeHandle;
+        if (h == nullptr || ! IsWindow (h) || utf8Title == nullptr) return false;
+        wchar_t want[1024] = {};
+        if (MultiByteToWideChar (CP_UTF8, 0, utf8Title, -1, want, 1023) <= 0) return false;
+        wchar_t cur[1024] = {};
+        GetWindowTextW (h, cur, 1023);
+        if (wcscmp (cur, want) == 0) return false;
+        SetWindowTextW (h, want);
+        return true;
+    }
+}
+
 #elif defined (__APPLE__)
 // implémentation macOS : WindowMinSize.mm
 
@@ -209,5 +227,6 @@ namespace wiga
     void WindowMinSize::enforceNow() {}
     bool WindowMinSize::hostMaximized() const { return false; }
     bool WindowMinSize::hostAvailableSize (int&, int&) const { return false; }
+    bool setNativeWindowTitle (void*, const char*) { return false; }
 }
 #endif
