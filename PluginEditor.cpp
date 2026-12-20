@@ -139,7 +139,7 @@ public:
         search.onReturnKey = [this]
         {
             if (picked.size() > 0) { addPicked(); return; }
-            const auto items = filtered();
+            const auto& items = filtered();
             if (items.size() > 0) { picked.add (items.getReference (0)); addPicked(); }
         };
         addChildComponent (search);
@@ -216,7 +216,7 @@ public:
         askRepaint (screenPx());
     }
     void setChip (int c) { chip = jlimit (0, kNumChips - 1, c); listScroll = 0; listPos = 0.0f; askRepaint (screenPx()); }
-    void pickVisible (int v) { const auto items = filtered(); if (isPositiveAndBelow (v, items.size())) togglePick (items.getReference (v)); }
+    void pickVisible (int v) { const auto& items = filtered(); if (isPositiveAndBelow (v, items.size())) togglePick (items.getReference (v)); }
     void showPresets() { openPresets (true); }
     void setSearch (const String& t) { search.setText (t, sendNotification); }
     void simulateHover (Point<float> unitPos) { updateHover (unitPos); }
@@ -1668,7 +1668,8 @@ private:
             if (std::abs (insertDrumPos - (float) insertTarget) < 0.01f) insertDrumPos = (float) insertTarget;
             askRepaint (screenPx());
         }
-        if (std::abs (listPos - (float) listScroll) > 0.001f)          // liste du navigateur : glisse vers la ligne visée
+        if (std::abs (listPos - (float) listScroll) > 0.001f
+            && Time::getMillisecondCounterHiRes() - listVBlankMs > 150.0)   // secours si la synchro de l'écran ne tourne pas
         {
             listPos += ((float) listScroll - listPos) * 0.3f;
             if (std::abs (listPos - (float) listScroll) < 0.01f) listPos = (float) listScroll;
@@ -2239,17 +2240,43 @@ private:
     }
 
     // navigateur : filtre (catégorie + recherche), deux colonnes
-    Array<InstalledFx> filtered()
+    // v1.18.129 : la liste du navigateur (filtre, tri par type, lignes, compteurs des onglets, textes de chaque ligne)
+    // est calculée une fois puis gardée tant que rien ne change : avant, chaque image du défilement refaisait tout
+    // pour les ~1000 plugins de REAPER (dizaines de milliers d'opérations sur des chaînes) et la liste saccadait.
+    struct BLine { int a = -1, b = -1, kind = -1, count = 0; bool header() const { return a < 0 && kind >= 0; } };
+    struct BrowserCache
     {
-        Array<InstalledFx> out;
+        const InstalledFx* src = nullptr; int srcN = -1; int64 favSig = 0; int chip = -1; bool byType = false; String q; bool ok = false;
+        Array<InstalledFx> items;
+        std::vector<int> kind, icon; std::vector<char> fav;
+        StringArray shortN, typeVend;
+        bool countsOk = false; int counts[16] {};
+    };
+    BrowserCache bc;
+    int64 favSignature() const { return favs.joinIntoString ("\n").hashCode64(); }
+    std::vector<BLine> bcLines;
+    void refreshBrowserCache()
+    {
+        const auto& all = eng.installedList();
         const auto q = search.getText().trim().toLowerCase();
-        for (auto& f : eng.installedList())
+        const int64 fsig = favSignature();
+        const bool srcSame = bc.src == all.begin() && bc.srcN == all.size() && bc.favSig == fsig;
+        if (bc.ok && srcSame && bc.chip == chip && bc.byType == browserByType && bc.q == q) return;
+        if (! srcSame) bc.countsOk = false;
+        bc.src = all.begin(); bc.srcN = all.size(); bc.favSig = fsig; bc.chip = chip; bc.byType = browserByType; bc.q = q; bc.ok = true;
+        // favoris : noms ramenés au nouveau nom de fabricant, recherchés dans une liste triée
+        StringArray favCanon;
+        for (auto& x : favs) favCanon.add (FxCat::canonVendor (x));
+        favCanon.sort (false);
+        auto isFavFast = [&favCanon] (const String& n) { return favCanon.indexOf (FxCat::canonVendor (n)) >= 0; };
+        bc.items.clearQuick();
+        for (auto& f : all)
         {
             const auto type = FxCat::typeOf (f.name).toUpperCase();
             if (type.endsWith ("I")) continue;                          // instruments (VSTi, VST3i, CLAPi, AUi)
             switch (chip)
             {
-                case 1: if (! isFav (f.name)) continue; break;
+                case 1: if (! isFavFast (f.name)) continue; break;
                 case 2: if (! FxCat::isOwnVendor (FxCat::vendor (f.name))) continue; break;
                 case 3: if (type != "VST3") continue; break;
                 case 4: if (type != "VST" && type != "VST2") continue; break;
@@ -2259,16 +2286,65 @@ private:
                 default: break;
             }
             if (q.isNotEmpty() && ! f.name.toLowerCase().contains (q)) continue;
-            out.add (f);
+            bc.items.add (f);
         }
-        return out;
+        const int n = bc.items.size();
+        bc.kind.assign ((size_t) n, 0); bc.icon.assign ((size_t) n, 0); bc.fav.assign ((size_t) n, 0);
+        bc.shortN.clearQuick(); bc.typeVend.clearQuick();
+        for (int i = 0; i < n; ++i)
+        {
+            const auto& nm = bc.items.getReference (i).name;
+            bc.kind[(size_t) i] = FxCat::classify (nm);
+            bc.icon[(size_t) i] = FxCat::iconOf (nm);
+            bc.fav[(size_t) i] = isFavFast (nm) ? 1 : 0;
+            bc.shortN.add (FxCat::shortName (nm));
+            const auto vend = FxCat::vendor (nm);
+            bc.typeVend.add (FxCat::typeOf (nm) + (vend.isNotEmpty() ? "  " + vend : String()));
+        }
+        // lignes (A-Z : deux plugins par ligne ; TYPE : un titre par famille puis ses plugins deux par deux)
+        bcLines.clear();
+        auto pairs = [this] (const Array<int>& idx, int kind)
+        {
+            for (int k = 0; k < idx.size(); k += 2) bcLines.push_back ({ idx[k], k + 1 < idx.size() ? idx[k + 1] : -1, kind, 0 });
+        };
+        if (! browserByType) { Array<int> every; for (int i = 0; i < n; ++i) every.add (i); pairs (every, -1); }
+        else
+            for (int k = 0; k < FxCat::numKinds; ++k)
+            {
+                const int kind = kindOrder()[k];
+                Array<int> idx;
+                for (int i = 0; i < n; ++i) if (bc.kind[(size_t) i] == kind) idx.add (i);
+                if (idx.isEmpty()) continue;
+                bcLines.push_back ({ -1, -1, kind, idx.size() });
+                pairs (idx, kind);
+            }
+        if (! bc.countsOk)
+        {
+            for (auto& c : bc.counts) c = 0;
+            for (auto& f : all)
+            {
+                const auto type = FxCat::typeOf (f.name).toUpperCase();
+                if (type.endsWith ("I")) continue;
+                ++bc.counts[0];
+                if (isFavFast (f.name)) ++bc.counts[1];
+                if (FxCat::isOwnVendor (FxCat::vendor (f.name))) ++bc.counts[2];
+                if (type == "VST3") ++bc.counts[3];
+                if (type == "VST" || type == "VST2") ++bc.counts[4];
+                if (type == "CLAP") ++bc.counts[5];
+                if (type == "JS") ++bc.counts[6];
+                if (type == "AU") ++bc.counts[7];
+            }
+            bc.countsOk = true;
+        }
     }
+    const Array<InstalledFx>& filtered() { refreshBrowserCache(); return bc.items; }
+    const std::vector<BLine>& bLines() { refreshBrowserCache(); return bcLines; }
 
     // ---- favoris : étoile en bout de ligne (vide / pleine jaune), bouton Favorites dans les filtres
     StringArray favs = OctoSettings::favourites();
     bool isFav (const String& n) const { for (auto& x : favs) if (FxCat::sameFxName (x, n)) return true; return false; }   // v1.18.128
     static Rectangle<float> starRect (Rectangle<float> item) { return item.withTrimmedLeft (item.getWidth() - 34.0f).reduced (4.0f, 2.0f); }
-    void toggleFavourite (const InstalledFx& f)
+    void toggleFavourite (InstalledFx f)                // copie : la liste en cache est refaite quand les favoris changent
     {
         favs = OctoSettings::favourites();                 // une autre fenêtre d'Octopus a pu les changer
         if (isFav (f.name))                                        // v1.18.128 : favori retrouvé quel que soit le nom de fabricant
@@ -2365,7 +2441,7 @@ private:
     {
         if (overlay != Overlay::browser || hoverItem < 0 || insertOpen) return;
         if (Time::getMillisecondCounterHiRes() - hoverItemMs < kTipDelayMs) return;      // la bulle n'apparaît qu'au bout de 0,8 s
-        const auto items = filtered();
+        const auto& items = filtered();
         const int i = browserItemAt (hoverItem);
         if (! isPositiveAndBelow (i, items.size())) return;
         const auto& f = items.getReference (i);
@@ -2411,32 +2487,12 @@ private:
     bool browserByType = OctoSettings::glowOf ("browserByType") == 1;
     // lignes de la liste (v1.18.0) : deux plugins côte à côte, ou un titre de type sur toute la largeur (TYPE) ;
     // les deux tris défilent verticalement, ligne à ligne, en glissant
-    struct BLine { int a = -1, b = -1, kind = -1, count = 0; bool header() const { return a < 0 && kind >= 0; } };
     static const int* kindOrder() { static const int o[] = { FxCat::amp, FxCat::cab, FxCat::drive, FxCat::dynamics, FxCat::filter, FxCat::delay, FxCat::reverb,
                                                              FxCat::mod, FxCat::pitch, FxCat::special, FxCat::tuner, FxCat::eq, FxCat::utility, FxCat::other }; return o; }
-    std::vector<BLine> browserLines (const Array<InstalledFx>& items) const
-    {
-        std::vector<BLine> lines;
-        auto pairs = [&] (const Array<int>& idx, int kind)
-        {
-            for (int k = 0; k < idx.size(); k += 2) lines.push_back ({ idx[k], k + 1 < idx.size() ? idx[k + 1] : -1, kind, 0 });
-        };
-        if (! browserByType) { Array<int> all; for (int i = 0; i < items.size(); ++i) all.add (i); pairs (all, -1); return lines; }
-        for (int k = 0; k < FxCat::numKinds; ++k)
-        {
-            const int kind = kindOrder()[k];
-            Array<int> idx;
-            for (int i = 0; i < items.size(); ++i) if (FxCat::classify (items.getReference (i).name) == kind) idx.add (i);
-            if (idx.isEmpty()) continue;
-            lines.push_back ({ -1, -1, kind, idx.size() });
-            pairs (idx, kind);
-        }
-        return lines;
-    }
-    int browserMaxScroll() { return jmax (0, (int) browserLines (filtered()).size() - kListRows); }
+    int browserMaxScroll() { return jmax (0, (int) bLines().size() - kListRows); }
     int browserItemAt (int v)                                        // plugin sous la case visible v (indice dans filtered()), -1 sinon
     {
-        const auto lines = browserLines (filtered());
+        const auto& lines = bLines();
         const int l = listScroll + v % kListRows;
         if (! isPositiveAndBelow (l, (int) lines.size())) return -1;
         return v / kListRows == 0 ? lines[(size_t) l].a : lines[(size_t) l].b;
@@ -2589,28 +2645,7 @@ private:
         g.setColour (Colour (0xff9aa4b4));
         g.drawText (hintT, S (Rectangle<float> (hx + 19.0f, hy, 220.0f, 19.0f)), Justification::centredLeft);
     }
-    int chipCount (int c)
-    {
-        int n = 0;
-        for (auto& f : eng.installedList())
-        {
-            const auto type = FxCat::typeOf (f.name).toUpperCase();
-            if (type.endsWith ("I")) continue;
-            switch (c)
-            {
-                case 1: if (! isFav (f.name)) continue; break;
-                case 2: if (! FxCat::isOwnVendor (FxCat::vendor (f.name))) continue; break;
-                case 3: if (type != "VST3") continue; break;
-                case 4: if (type != "VST" && type != "VST2") continue; break;
-                case 5: if (type != "CLAP") continue; break;
-                case 6: if (type != "JS") continue; break;
-                case 7: if (type != "AU") continue; break;
-                default: break;
-            }
-            ++n;
-        }
-        return n;
-    }
+    int chipCount (int c) { refreshBrowserCache(); return isPositiveAndBelow (c, 8) ? bc.counts[c] : 0; }   // v1.18.129 : compteurs en cache
     float chipWidth (int c) const
     {
         const int cnt = const_cast<PedalView*> (this)->chipCount (c);
@@ -2649,7 +2684,7 @@ private:
     bool sbMouseDown (Point<float> p)
     {
         if (! sbActive() || ! sbTrackHit().contains (p)) return false;
-        if (overlay == Overlay::browser) { sbUnits = (int) browserLines (filtered()).size(); sbVisible = kListRows; }   // à jour même sans dessin
+        if (overlay == Overlay::browser) { sbUnits = (int) bLines().size(); sbVisible = kListRows; }   // à jour même sans dessin
         else { sbUnits = (presetTotal() + kListRows - 1) / kListRows; sbVisible = 2; }
         if (sbUnits <= sbVisible) return false;
         const auto th = sbThumb (sbScrollNow());
@@ -2698,7 +2733,7 @@ private:
 
     void drawBrowserList (Graphics& g)
     {
-        const auto items = filtered();
+        const auto& items = filtered();
         morePill = {};
         if (items.isEmpty())
         {
@@ -2710,7 +2745,7 @@ private:
                         S (Rectangle<float> (16.0f, 230.0f, 1032.0f, 40.0f)), Justification::centred);
             return;
         }
-        const auto lines = browserLines (items);
+        const auto& lines = bLines();
         const float pitch = itemRect (1).getY() - itemRect (0).getY();
         const float top = itemRect (0).getY(), bottom = itemRect (kListRows - 1).getBottom();
         const int base = (int) std::floor (listPos);
@@ -2746,7 +2781,7 @@ private:
                     const int i = c == 0 ? ln.a : ln.b;
                     if (i < 0) continue;
                     const int v = k < kListRows && frac < 0.01f ? k + c * kListRows : -1;      // case visible (survol), hors glissement
-                    drawBrowserItem (g, items.getReference (i), itemRect (jmin (k, kListRows - 1) + c * kListRows).translated (0.0f, dy), v);
+                    drawBrowserItem (g, i, itemRect (jmin (k, kListRows - 1) + c * kListRows).translated (0.0f, dy), v);
                 }
             }
         }
@@ -2760,8 +2795,9 @@ private:
         drawListCues (g, (int) lines.size(), kListRows, listPos, before + 1, before + shown, items.size(), "plug-ins");
     }
 
-    void drawBrowserItem (Graphics& g, const InstalledFx& f, Rectangle<float> unitRect, int v)
+    void drawBrowserItem (Graphics& g, int i, Rectangle<float> unitRect, int v)
     {
+        const auto& f = bc.items.getReference (i);
         const auto ir = S (unitRect);
         const bool hov = v >= 0 && hoverItem == v;
         const int order = pickedIndex (f);
@@ -2777,20 +2813,19 @@ private:
             g.setColour (kScrBg);
             g.drawText (String (order + 1), badge, Justification::centred);
         }
-        const int kind = FxCat::classify (f.name);
+        const int kind = bc.kind[(size_t) i];
         g.setColour (FxCat::colour (kind));
         g.fillRoundedRectangle (ir.withWidth (S (5.0f)), S (2.5f));
-        FxCat::drawIcon (g, kind, Rectangle<float> (S (22.0f), S (22.0f)).withCentre ({ ir.getX() + S (24.0f), ir.getCentreY() }), FxCat::colour (kind).brighter (0.3f), S (1.8f), FxCat::iconOf (f.name));
+        FxCat::drawIcon (g, kind, Rectangle<float> (S (22.0f), S (22.0f)).withCentre ({ ir.getX() + S (24.0f), ir.getCentreY() }), FxCat::colour (kind).brighter (0.3f), S (1.8f), bc.icon[(size_t) i]);
         g.setFont (font (tfMedium, 17.0f));
         g.setColour (kText);
-        g.drawText (FxCat::shortName (f.name), ir.withTrimmedLeft (S (44.0f)).withTrimmedRight (S (234.0f)), Justification::centredLeft, true);
+        g.drawText (bc.shortN[i], ir.withTrimmedLeft (S (44.0f)).withTrimmedRight (S (234.0f)), Justification::centredLeft, true);
         g.setFont (font (tfRegular, 13.5f));
         g.setColour (kDim);
-        const auto vend = FxCat::vendor (f.name);
-        g.drawText (FxCat::typeOf (f.name) + (vend.isNotEmpty() ? "  " + vend : String()), ir.withTrimmedRight (S (40.0f)).removeFromRight (S (166.0f)),
+        g.drawText (bc.typeVend[i], ir.withTrimmedRight (S (40.0f)).removeFromRight (S (166.0f)),
                     Justification::centredRight, true);
         const auto star = starPath (S (starRect (unitRect).withSizeKeepingCentre (17.0f, 17.0f)));   // étoile des favoris
-        if (isFav (f.name)) { g.setColour (Colour (0xffffd23f)); g.fillPath (star); }
+        if (bc.fav[(size_t) i]) { g.setColour (Colour (0xffffd23f)); g.fillPath (star); }
         else { g.setColour (kDim.withAlpha (0.8f)); g.strokePath (star, PathStrokeType (S (1.2f), PathStrokeType::curved)); }
     }
 
@@ -3938,7 +3973,7 @@ private:
             for (int v = 0; v < kListRows * 2; ++v)
                 if (itemRect (v).contains (p))
                 {
-                    const auto items = filtered();
+                    const auto& items = filtered();
                     const int i = browserItemAt (v);
                     if (i < 0 || i >= items.size()) return;
                     const auto& fx = items.getReference (i);
@@ -4150,9 +4185,51 @@ private:
         }
     }
 
+    // v1.18.129 : défilement fluide de la liste du navigateur, animé à la fréquence de l'écran (VBlank, 60 Hz ou plus)
+    // au lieu du timer à 30 Hz ; seule la zone de la liste est redessinée pendant le glissement
+    double listVBlankMs = 0.0, listAnimMs = 0.0;
+    float wheelAcc = 0.0f;
+    VBlankAttachment listVBlank { this, [this] { stepListAnim(); } };
+    Rectangle<int> listAreaPx() const
+    {
+        return S (Rectangle<float> (0.0f, itemRect (0).getY() - 6.0f, kSW, kSH - itemRect (0).getY() + 6.0f)).getSmallestIntegerContainer().expanded (2);
+    }
+    void stepListAnim()
+    {
+        const double now = Time::getMillisecondCounterHiRes();
+        listVBlankMs = now;
+        const float target = (float) listScroll;
+        if (std::abs (listPos - target) <= 0.001f) { listAnimMs = now; return; }
+        const float dt = (float) jlimit (0.001, 0.05, (now - listAnimMs) / 1000.0);
+        listAnimMs = now;
+        listPos += (target - listPos) * (1.0f - std::exp (-dt / 0.06f));     // glissement amorti, ~0,2 s
+        if (std::abs (listPos - target) < 0.004f)
+        {
+            listPos = target;
+            if (isMouseOverOrDragging (true)) updateHover (toLocal (getMouseXYRelative().toFloat()));   // survol remis sous la souris à l'arrêt
+        }
+        askRepaint (listAreaPx());
+    }
+
     void mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w) override
     {
         const auto p = toLocal (e.position);
+        if (overlay == Overlay::browser && ! insertOpen && ! modeOpen && ! semiOpen && Rectangle<float> (0, 0, kSW, kSH).contains (p))
+        {
+            // molette : 3 lignes par cran ; pavé tactile / molette fine : proportionnel au geste (restes accumulés)
+            if (std::abs (listPos - (float) listScroll) <= 0.001f) listAnimMs = Time::getMillisecondCounterHiRes();
+            wheelAcc += -w.deltaY * 13.0f;
+            int n = (int) wheelAcc;
+            if (n == 0 && ! w.isSmooth && w.deltaY != 0.0f) n = w.deltaY < 0 ? 1 : -1;
+            wheelAcc -= (float) n;
+            if (n == 0) return;
+            const int before = listScroll;
+            listScroll = jlimit (0, browserMaxScroll(), listScroll + n);
+            if (listScroll == before) wheelAcc = 0.0f;
+            hoverItem = -1;
+            askRepaint (listAreaPx());
+            return;
+        }
         const int dir = w.deltaY < 0 ? 1 : (w.deltaY > 0 ? -1 : 0);
         if (dir == 0 || ! Rectangle<float> (0, 0, kSW, kSH).contains (p)) return;
         if (insertOpen)
@@ -5263,7 +5340,7 @@ void OctopusEditor::screenSearch (const String& t, int chip) { view->setChip (ch
 void OctopusEditor::screenPick (int visibleIndex) { view->pickVisible (visibleIndex); }
 void OctopusEditor::screenFavourite (int visibleIndex)
 {
-    const auto items = view->filtered();
+    const auto& items = view->filtered();
     const int i = view->browserItemAt (visibleIndex);
     if (isPositiveAndBelow (i, items.size())) view->toggleFavourite (items.getReference (i));
 }

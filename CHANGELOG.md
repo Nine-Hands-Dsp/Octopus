@@ -1,5 +1,10 @@
 # Octopus — changelog
 
+## 1.18.129 (21 déc. 2026)
+- Fenêtre ADD AN EFFECT : défilement fluide. La liste (filtre, tri par type, lignes, compteurs des onglets, nom, type et fabricant de chaque plugin, favoris) est calculée une fois et gardée tant que rien ne change ; avant, chaque image du défilement refaisait tout pour le millier de plugins de REAPER.
+- Le glissement de la liste est animé à la fréquence de l'écran (60 Hz ou plus) au lieu de 30 Hz, avec un amorti doux ; seule la zone de la liste est redessinée pendant le glissement.
+- Molette : 3 lignes par cran ; pavé tactile et molettes fines : défilement proportionnel au geste. Le survol revient sous la souris dès que la liste s'arrête.
+
 ## 1.18.128 (20 déc. 2026)
 - Nom de fabricant « Nine Hands DSP » (au lieu de « NINE HANDS | DSP », que REAPER coupait au « | » et rangeait dans un dossier « NINE HANDS »).
 - Octopus reconnaît les plugins de la marque sous l'ancien et le nouveau nom (« NINE HANDS | DSP », « Studio Wiga », « Nine Hands DSP ») : presets et banks existants, changement de preset rapide, presets pré-chargés, favoris et filtre de la fenêtre d'ajout fonctionnent pendant et après le passage des plugins au nouveau nom.
