@@ -141,11 +141,11 @@ class DemoChainHost : public ChainHost
 public:
     DemoChainHost()
     {
-        chain.add (make ("VST3: Octopus (NINE HANDS | DSP)", true, true));
-        for (auto* n : { "VST3: CHROMA (NINE HANDS | DSP)", "VST3: Ngate (NINE HANDS | DSP)", "VST3: Crycat (NINE HANDS | DSP)",
-                         "VST3: Doorn (NINE HANDS | DSP)", "VST3: Wharry (NINE HANDS | DSP)", "VST3: Small Tone (NINE HANDS | DSP)",
-                         "VST3: Ampire (NINE HANDS | DSP)", "VST3: ReaEQ (Cockos)",
-                         "VST3: Echoflex (NINE HANDS | DSP)", "VST3: Holyverb (NINE HANDS | DSP)" })
+        chain.add (make ("VST3: Octopus (Nine Hands DSP)", true, true));
+        for (auto* n : { "VST3: CHROMA (Nine Hands DSP)", "VST3: Ngate (Nine Hands DSP)", "VST3: Crycat (Nine Hands DSP)",
+                         "VST3: Doorn (Nine Hands DSP)", "VST3: Wharry (Nine Hands DSP)", "VST3: Small Tone (Nine Hands DSP)",
+                         "VST3: Ampire (Nine Hands DSP)", "VST3: ReaEQ (Cockos)",
+                         "VST3: Echoflex (Nine Hands DSP)", "VST3: Holyverb (Nine Hands DSP)" })
             chain.add (make (n, true, false));
         chain.getReference (1).enabled = false;
         chain.getReference (3).enabled = false;

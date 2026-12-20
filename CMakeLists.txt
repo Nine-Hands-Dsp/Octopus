@@ -6,7 +6,7 @@ if(APPLE)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "" FORCE)
 endif()
 
-project(WigaOctopus VERSION 1.18.127)
+project(WigaOctopus VERSION 1.18.128)
 
 include(FetchContent)
 FetchContent_Declare(JUCE
@@ -22,7 +22,7 @@ juce_add_binary_data(OctopusAssets SOURCES
 
 # Octopus drives REAPER through its VST3 extension (IReaperHostApplication) : VST3 only
 juce_add_plugin(Octopus
-  COMPANY_NAME "NINE HANDS | DSP"
+  COMPANY_NAME "Nine Hands DSP"
   PLUGIN_MANUFACTURER_CODE Wiga
   PLUGIN_CODE WgOc
   FORMATS VST3

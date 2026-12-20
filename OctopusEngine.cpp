@@ -244,7 +244,7 @@ void OctopusEngine::setBypassPref (const juce::String& plugin, int pref)
 {
     // en changeant de mode, l'effet garde l'état affiché : on remet l'autre interrupteur sur ON
     juce::Array<std::pair<int, bool>> states;
-    for (auto i : blk) if (fx.getReference (i).original == plugin) states.add ({ i, fx.getReference (i).enabled });
+    for (auto i : blk) if (FxCat::sameFxName (fx.getReference (i).original, plugin)) states.add ({ i, fx.getReference (i).enabled });
     if (pref == bypassAuto) bypassPrefs.erase (plugin); else bypassPrefs[plugin] = pref;
     host.beginUndo();
     for (auto& s : states)
@@ -1096,7 +1096,7 @@ static bool onlySwitchDiffers (const juce::String& a, const juce::String& b);
 static bool fxMatches (const FxInfo& f, const juce::String& entry)
 {
     const auto dn = ChainChunk::displayName (entry);
-    if (f.original == dn) return true;
+    if (FxCat::sameFxName (f.original, dn)) return true;                     // v1.18.128 : ancien / nouveau nom de fabricant
     FxInfo look; look.original = look.name = dn;
     const int role = Routing::roleOf (look);
     if (role != Routing::none) return Routing::roleOf (f) == role;
@@ -2082,7 +2082,7 @@ OctopusEngine::Memo OctopusEngine::memoOf (const juce::String& entry)
     if (memoBytes > (32u << 20) || memo.size() > 4096) { memo.clear(); memoBytes = 0; }
     memoBytes += entry.getNumBytesAsUTF8();
     auto& m = memo[k];
-    m = { entry, ChainChunk::typeLine (entry), ChainChunk::settings (entry), ChainChunk::bypassed (entry), ChainChunk::offline (entry), entry.hashCode64() };
+    m = { entry, FxCat::canonVendor (ChainChunk::typeLine (entry)), ChainChunk::settings (entry), ChainChunk::bypassed (entry), ChainChunk::offline (entry), entry.hashCode64() };   // v1.18.128
     return m;
 }
 
