@@ -204,10 +204,11 @@ public:
     void midiProgram (int channel, int program);
     void paramInput (int target, float value);         // paramètre du plugin (automation / MIDI learn de REAPER)
     int learnTarget = -1;                               // en attente d'un CC
+    bool showMidi = false;                              // v1.18.131 : MIDI reçu affiché sur la ligne d'état (non enregistré)
     int ccOf (int t) const { return cc[(size_t) t]; }
     bool latching (int t) const { return latch[(size_t) t]; }
     void setLatching (int t, bool on) { latch[(size_t) t] = on; changed(); }
-    void clearCc (int t) { cc[(size_t) t] = -1; ccCh[(size_t) t] = 0; changed(); }
+    void clearCc (int t) { cc[(size_t) t] = -1; ccCh[(size_t) t] = 0; if (learnTarget == t) learnTarget = -1; say (targetName (t) + " : MIDI cleared"); changed(); }
     bool programChange = true;                          // Program Change 1..64 = presets 1A..16D
     void setProgramChange (bool on) { programChange = on; changed(); }
     void resetMidi();

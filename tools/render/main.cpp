@@ -63,6 +63,21 @@ int main (int argc, char** argv)
     check (e.fsLit (0), "STOMP A : les 2 blocs repassent ON");
     e.setMode (OctopusEngine::presetMode);
 
+    // v1.18.131 : une assignation MIDI s'efface seule, moniteur MIDI
+    {
+        e.learnTarget = OctopusEngine::bankUp;  e.midiCc (1, 21, 127);
+        e.learnTarget = OctopusEngine::fsC;     e.midiCc (1, 22, 127);
+        e.clearCc (OctopusEngine::bankUp);
+        check (e.ccOf (OctopusEngine::bankUp) < 0 && e.ccOf (OctopusEngine::fsC) == 22, "Clear one : Bank up effacé, footswitch C garde son CC");
+        e.showMidi = true;
+        e.midiCc (1, 21, 127);
+        check (e.message().contains ("CC 21 = 127") && e.message().contains ("to the effects"), "moniteur : CC libre -> effets : " + e.message());
+        e.midiCc (1, 22, 0);
+        check (e.message().contains ("Footswitch C"), "moniteur : CC appris -> Octopus : " + e.message());
+        e.showMidi = false;
+        e.clearCc (OctopusEngine::fsC);
+    }
+
     // état sauvé / relu
     MemoryBlock mb;
     proc.getStateInformation (mb);
