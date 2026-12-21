@@ -1,3 +1,4 @@
+#include "../../ChocolateLoader.h"
 #include "Routing.h"
 #include "../../ColourPicker.h"
 #include "../../OctoSettings.h"
@@ -76,6 +77,22 @@ int main (int argc, char** argv)
         check (e.message().contains ("Footswitch C"), "moniteur : CC appris -> Octopus : " + e.message());
         e.showMidi = false;
         e.clearCc (OctopusEngine::fsC);
+    }
+
+    // v1.18.132 : paquets CubeSuite du Chocolate (codage relevé dans CubeSuite.exe)
+    {
+        const juce::uint8 d[3] = { 0x14, 0x7f, 0x00 };
+        const auto pk = Chocolate::packet (4, 0x400, d, 3);
+        auto* q = static_cast<const juce::uint8*> (pk.getData());
+        juce::uint8 sum = 0; for (size_t i = 6; i + 1 < pk.getSize(); ++i) sum = (juce::uint8) (sum + q[i]);
+        check (pk.getSize() == 18 && q[0] == 0 && q[1] == 0x59 && q[2] == 0x22 && q[3] == 11 && q[6] == 4 && q[8] == 4 && q[11] == 3
+               && q[14] == 0x14 && q[17] == (juce::uint8) ~sum, "Chocolate : paquet 00 59 22, longueur, commande, adresse, somme");
+        juce::MemoryBlock big; for (int i = 0; i < 1039; ++i) { const juce::uint8 c = (juce::uint8) (i * 37 + 11); big.append (&c, 1); }
+        const auto p7 = Chocolate::pack7 (big);
+        bool seven = true; for (size_t i = 0; i < p7.getSize(); ++i) seven = seven && (static_cast<const juce::uint8*> (p7.getData())[i] < 0x80);
+        const auto back = Chocolate::unpack7 (static_cast<const juce::uint8*> (p7.getData()), (int) p7.getSize());
+        check (seven && back.getSize() >= big.getSize() && std::memcmp (back.getData(), big.getData(), big.getSize()) == 0 && p7.getSize() == (1039 * 8 + 6) / 7,
+               "Chocolate : codage 8 -> 7 bits réversible (" + juce::String ((int) p7.getSize()) + " octets SysEx)");
     }
 
     // état sauvé / relu

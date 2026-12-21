@@ -1,5 +1,10 @@
 # Octopus — changelog
 
+## 1.18.132 (21 déc. 2026)
+- Menu MIDI > « Chocolate pedal : CubeSuite profiles » : charge dans le pédalier M-VAVE Chocolate Plus un profil exporté par CubeSuite (.fcp), sans ouvrir CubeSuite. Octopus envoie le fichier comme le bouton « Import » de CubeSuite (mêmes messages SysEx, par blocs de 1024 octets) ; l'avancement puis « loaded » s'affichent sur la ligne d'état.
+- Les profils sont rangés dans le dossier d'Octopus (Nine Hands DSP\Octopus\Chocolate) : « Add a CubeSuite file (.fcp)... » en ajoute un, « Open the profiles folder » ouvre le dossier ; le dernier profil chargé est coché.
+- « MIDI port of the pedal » : port MIDI du pédalier trouvé automatiquement (nom contenant FootCtrl, Chocolate, M-VAVE, Cuvave...) ou choisi dans la liste. Le port de sortie du pédalier ne doit pas être ouvert en sortie par REAPER ; si REAPER garde son entrée, les blocs partent à intervalle fixe au lieu d'attendre la confirmation du pédalier.
+
 ## 1.18.131 (21 déc. 2026)
 - Menu MIDI : « Clear one MIDI assignment » efface une seule assignation (footswitch A-D, bank down / up, mode PRESET / STOMP, accordeur) sans toucher aux autres. Le CC libéré repart vers les effets de la chaîne.
 - Menu MIDI : « MIDI monitor » affiche sur la ligne d'état chaque CC / Program Change reçu (numéro, valeur, canal) et ce qu'il commande : une fonction d'Octopus, ou « to the effects » s'il continue vers les plugins. Permet de voir ce que le pédalier envoie à l'appui et au relâchement.

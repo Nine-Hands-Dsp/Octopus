@@ -27,6 +27,19 @@ namespace OctoSettings
     }
     inline void stage (const juce::XmlElement& x) { pendingXml() = std::make_unique<juce::XmlElement> (x); }
     inline void flush() { if (auto& p = pendingXml()) { const auto x = *p; commit (x); } }
+    // v1.18.132 : texte libre (port MIDI du pédalier, dernier profil CubeSuite chargé)
+    inline juce::String text (const juce::String& key)
+    {
+        if (auto x = current()) return x->getStringAttribute (key);
+        return {};
+    }
+    inline void setText (const juce::String& key, const juce::String& v)
+    {
+        juce::XmlElement x ("OctopusSettings");
+        if (auto old = current()) x = *old;
+        x.setAttribute (key, v);
+        commit (x);
+    }
     // indice de taille (0 = 50 %, 1 = 60 %, 2 = 75 %, 3 = 100 %) ; 60 % si rien n'a été choisi
     inline int defaultSize()
     {
