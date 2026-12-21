@@ -2387,6 +2387,7 @@ private:
             { "strong pickle","Fuzz : huge, thick and sustaining fuzz." },
             { "wharry",       "Pitch shifter : 21 programs, CLASSIC / CHORDS, expression pedal that tilts on screen, GLIDE, TONE, MIX." },
             { "fog z",        "Polyphonic octave generator : -2/-1/+1/+2 octaves on every string, Attack swell, resonant LP filter, Detune, 8 presets on the knob." },
+            { "noize",        "Chaotic octave shifter : +1 and +2 octaves on two footswitches (hold or latch), torn apart by PANIC, CHAOS and SPEED, with a RISE of up to 1.5 s." },
             { "semitones",    "Transposition : play in another key without retuning." },
             { "pipeline",     "Pitch vibrato, with several modulation shapes." },
             { "small tone",   "Analog chorus : RATE and DIN. / DEPTH, lush watery swirl, tempo sync on the STATUS LED." },
