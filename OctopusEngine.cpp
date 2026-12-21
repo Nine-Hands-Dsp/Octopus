@@ -1566,12 +1566,27 @@ void OctopusEngine::midiCc (int channel, int number, int value)
         changed();
         return;
     }
+    if (showMidi)                                          // v1.18.131 : ce qui arrive, et qui le garde
+    {
+        juce::String who;
+        for (int t = 0; t < numTargets && who.isEmpty(); ++t) if (same (t)) who = targetName (t);
+        const juce::String dot (juce::CharPointer_UTF8 (" \xc2\xb7 "));
+        say ("CC " + juce::String (number) + " = " + juce::String (value) + dot + "ch " + juce::String (channel) + dot
+             + (who.isNotEmpty() ? who + " (Octopus)" : juce::String ("to the effects")), 4000.0);
+    }
     for (int t = 0; t < numTargets; ++t)
         if (same (t)) input (t, value >= 64, ccPrev, false);
 }
 
-void OctopusEngine::midiProgram (int, int program)
+void OctopusEngine::midiProgram (int channel, int program)
 {
+    if (showMidi)
+    {
+        const juce::String dot (juce::CharPointer_UTF8 (" \xc2\xb7 "));
+        const bool used = programChange && juce::isPositiveAndBelow (program, kBanks * 4);
+        say ("PC " + juce::String (program + 1) + dot + "ch " + juce::String (channel) + dot
+             + (used ? "preset " + label ((program / 4) * kSlots + program % 4) : juce::String ("to the effects")), 4000.0);
+    }
     if (! programChange || ! juce::isPositiveAndBelow (program, kBanks * 4)) return;
     load ((program / 4) * kSlots + program % 4);             // PC 1-64 = 1A-1D ... 16A-16D, comme un pédalier de 4 commutateurs
 }

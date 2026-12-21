@@ -1058,6 +1058,7 @@ bool ReaperBridge::slotBuild (int k, const juce::String& label, const juce::Stri
                 api->SetTrackSendInfo_Value (home, 0, si, "I_SRCCHAN", 0.0);
                 api->SetTrackSendInfo_Value (home, 0, si, "I_DSTCHAN", 0.0);
                 api->SetTrackSendInfo_Value (home, 0, si, "D_VOL", 1.0);
+                api->SetTrackSendInfo_Value (home, 0, si, "I_MIDIFLAGS", 0.0);   // v1.18.131 : MIDI de tous les canaux, quels que soient les réglages d'envoi de REAPER
             }
             slotCache[k] = tr;
             for (auto* prm : { "D_VOL", "D_PAN", "D_WIDTH", "B_MUTE", "I_PANMODE", "D_DUALPANL", "D_DUALPANR" })
@@ -1086,6 +1087,7 @@ bool ReaperBridge::slotActivate (int k)
     {
         api->SetTrackSendInfo_Value (home, 0, si, "B_MUTE", 0.0);
         api->SetTrackSendInfo_Value (home, 0, si, "I_SENDMODE", 3.0);   // v1.18.119 : avant le fader (pistes de la 1.18.118 comprises)
+        api->SetTrackSendInfo_Value (home, 0, si, "I_MIDIFLAGS", 0.0);  // v1.18.131 : le MIDI suit le son (pistes déjà créées comprises)
     }
     for (int j = 0; j < 8; ++j)
         if (j != k) if (auto* o = slotTrack (j)) setSlotOpen (o, false);

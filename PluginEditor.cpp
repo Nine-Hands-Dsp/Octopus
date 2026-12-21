@@ -4899,7 +4899,15 @@ private:
         }
         midi.addSeparator();
         midi.addItem (600, "Cancel MIDI learn", eng.learnTarget >= 0);
-        midi.addItem (602, "Clear all MIDI assignments");
+        // v1.18.131 : une assignation s'efface seule (le CC libéré repart vers les effets de la chaîne)
+        PopupMenu one;
+        int nAssigned = 0;
+        for (int t = 0; t < OctopusEngine::fsE; ++t)
+            if (const int c = eng.ccOf (t); c >= 0) { one.addItem (520 + t, "Clear " + OctopusEngine::targetName (t) + "  (CC " + String (c) + ")"); ++nAssigned; }
+        midi.addSubMenu ("Clear one MIDI assignment", one, nAssigned > 0);
+        midi.addItem (602, "Clear all MIDI assignments", nAssigned > 0);
+        midi.addSeparator();
+        midi.addItem (604, "MIDI monitor : show incoming CC / PC on the screen", true, eng.showMidi);
         midi.addSeparator();
         midi.addItem (601, "Program Change 1-64 = presets 1A-16D", true, eng.programChange);
         midi.addSeparator();
@@ -4921,6 +4929,7 @@ private:
         if (r == 600) { eng.learnTarget = -1; return true; }
         if (r == 601) { eng.setProgramChange (! eng.programChange); return true; }
         if (r == 602) { eng.resetMidi(); return true; }
+        if (r == 604) { eng.showMidi = ! eng.showMidi; eng.say (eng.showMidi ? "MIDI monitor ON : press a footswitch" : "MIDI monitor OFF", 4000.0); return true; }
         return false;
     }
 

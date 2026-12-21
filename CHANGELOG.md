@@ -1,5 +1,10 @@
 # Octopus — changelog
 
+## 1.18.131 (21 déc. 2026)
+- Menu MIDI : « Clear one MIDI assignment » efface une seule assignation (footswitch A-D, bank down / up, mode PRESET / STOMP, accordeur) sans toucher aux autres. Le CC libéré repart vers les effets de la chaîne.
+- Menu MIDI : « MIDI monitor » affiche sur la ligne d'état chaque CC / Program Change reçu (numéro, valeur, canal) et ce qu'il commande : une fonction d'Octopus, ou « to the effects » s'il continue vers les plugins. Permet de voir ce que le pédalier envoie à l'appui et au relâchement.
+- Presets pré-chargés : l'envoi vers les pistes cachées des presets transmet toujours le MIDI (tous les canaux), quels que soient les réglages d'envoi par défaut de REAPER ; les pistes déjà créées sont corrigées à l'activation du preset.
+
 ## 1.18.130 (21 déc. 2026)
 - Fenêtre ADD AN EFFECT : Glued est rangé dans la famille Dynamics (il tombait dans « Other »), avec sa propre icône (deux blocs collés et une goutte de colle) et sa description au survol.
 
