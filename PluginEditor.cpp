@@ -6,6 +6,7 @@
 #include "ColourPicker.h"
 #include "Routing.h"
 #include "MenuStyle.h"
+#include "ChocolateLoader.h"
 #include <BinaryData.h>
 
 using namespace juce;
@@ -4909,6 +4910,31 @@ private:
         midi.addSeparator();
         midi.addItem (604, "MIDI monitor : show incoming CC / PC on the screen", true, eng.showMidi);
         midi.addSeparator();
+        // v1.18.132 : profils CubeSuite envoyés au pédalier Chocolate
+        {
+            PopupMenu choc, ports;
+            chocProfiles = Chocolate::profiles();
+            const auto last = OctoSettings::text ("chocolateProfile");
+            const bool busy = Chocolate::Loader::get().busy();
+            choc.addSectionHeader ("LOAD INTO THE PEDAL");
+            for (int i = 0; i < jmin (60, chocProfiles.size()); ++i)
+                choc.addItem (700 + i, "Load " + chocProfiles[i].getFileNameWithoutExtension(), ! busy, chocProfiles[i].getFileName() == last);
+            if (chocProfiles.isEmpty()) choc.addItem (699, "No profile yet : add a CubeSuite export (.fcp)", false);
+            choc.addSeparator();
+            choc.addItem (690, "Add a CubeSuite file (.fcp)...");
+            choc.addItem (691, "Open the profiles folder");
+            const auto chosen = OctoSettings::text ("chocolatePort");
+            chocPorts = MidiOutput::getAvailableDevices();
+            const auto cur = Chocolate::findOutput (chosen);
+            ports.addItem (692, "Automatic" + String (chosen.isEmpty() && cur.name.isNotEmpty() ? "  (" + cur.name + ")" : String()), true, chosen.isEmpty());
+            ports.addSeparator();
+            for (int i = 0; i < jmin (60, chocPorts.size()); ++i)
+                ports.addItem (800 + i, chocPorts[i].name, true, chosen == chocPorts[i].name);
+            choc.addSeparator();
+            choc.addSubMenu ("MIDI port of the pedal : " + (cur.name.isNotEmpty() ? cur.name : String ("not found")), ports);
+            midi.addSubMenu ("Chocolate pedal : CubeSuite profiles", choc);
+        }
+        midi.addSeparator();
         midi.addItem (601, "Program Change 1-64 = presets 1A-16D", true, eng.programChange);
         midi.addSeparator();
         midi.addItem (603, "Parameters fsA-fsD, bankDown, bankUp, mode can also use REAPER's MIDI learn", false);
@@ -4929,8 +4955,53 @@ private:
         if (r == 600) { eng.learnTarget = -1; return true; }
         if (r == 601) { eng.setProgramChange (! eng.programChange); return true; }
         if (r == 602) { eng.resetMidi(); return true; }
+        if (r >= 700 && r < 760 && r - 700 < chocProfiles.size()) { loadChocolate (chocProfiles[r - 700]); return true; }
+        if (r == 690) { addChocolateProfile(); return true; }
+        if (r == 691) { Chocolate::profileFolder().createDirectory(); Chocolate::profileFolder().startAsProcess(); return true; }
+        if (r == 692) { OctoSettings::setText ("chocolatePort", {}); eng.say ("Chocolate : MIDI port found automatically"); return true; }
+        if (r >= 800 && r < 860 && r - 800 < chocPorts.size())
+        {
+            OctoSettings::setText ("chocolatePort", chocPorts[r - 800].name);
+            eng.say ("Chocolate : MIDI port = " + chocPorts[r - 800].name);
+            return true;
+        }
         if (r == 604) { eng.showMidi = ! eng.showMidi; eng.say (eng.showMidi ? "MIDI monitor ON : press a footswitch" : "MIDI monitor OFF", 4000.0); return true; }
         return false;
+    }
+
+    // v1.18.132 : profils CubeSuite du pédalier Chocolate
+    Array<File> chocProfiles;
+    Array<MidiDeviceInfo> chocPorts;
+    int chocSerial = -1;
+    void loadChocolate (const File& f)
+    {
+        const auto err = Chocolate::Loader::get().start (f, OctoSettings::text ("chocolatePort"));
+        if (err.isNotEmpty()) { eng.say (err, 6000.0); return; }
+        OctoSettings::setText ("chocolateProfile", f.getFileName());
+        eng.say ("Chocolate : loading " + f.getFileNameWithoutExtension(), 6000.0);
+    }
+    void addChocolateProfile()
+    {
+        chooser = std::make_unique<FileChooser> ("Add a CubeSuite profile (FootCtrlPlus export)", File::getSpecialLocation (File::userHomeDirectory), "*.fcp");
+        SafePointer<PedalView> sp (this);
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [sp] (const FileChooser& fc)
+        {
+            if (sp == nullptr) return;
+            const auto f = fc.getResult();
+            if (! f.existsAsFile()) return;
+            if (f.getSize() != Chocolate::kFileSize) { sp->eng.say (f.getFileName() + " is not a Chocolate Plus (FootCtrlPlus) export", 6000.0); return; }
+            const auto dir = Chocolate::profileFolder();
+            dir.createDirectory();
+            const auto dst = dir.getChildFile (f.getFileName());
+            if (f != dst && ! f.copyFileTo (dst)) { sp->eng.say ("Could not copy " + f.getFileName(), 6000.0); return; }
+            sp->eng.say ("Chocolate : profile " + f.getFileNameWithoutExtension() + " added (MIDI > Chocolate pedal)", 6000.0);
+        });
+    }
+    void pollChocolate()
+    {
+        int serial = 0;
+        const auto t = Chocolate::Loader::get().status (serial);
+        if (serial != chocSerial) { const bool first = chocSerial < 0; chocSerial = serial; if (! first && t.isNotEmpty()) eng.say (t, 6000.0); }
     }
 
     void pedalMenu()
@@ -5018,6 +5089,7 @@ private:
         const double now = Time::getMillisecondCounterHiRes();
         auto* ed = findParentComponentOfClass<OctopusEditor>();
         if (ed != nullptr) ed->checkRenderer();
+        pollChocolate();
         if (now - lastGlowReadMs > 2000.0)                    // Glow intensity réglé dans une autre fenêtre d'Octopus
         {
             lastGlowReadMs = now;
