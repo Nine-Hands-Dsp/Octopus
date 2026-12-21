@@ -1,5 +1,8 @@
 # Octopus — changelog
 
+## 1.18.130 (21 déc. 2026)
+- Fenêtre ADD AN EFFECT : Glued est rangé dans la famille Dynamics (il tombait dans « Other »), avec sa propre icône (deux blocs collés et une goutte de colle) et sa description au survol.
+
 ## 1.18.129 (21 déc. 2026)
 - Fenêtre ADD AN EFFECT : défilement fluide. La liste (filtre, tri par type, lignes, compteurs des onglets, nom, type et fabricant de chaque plugin, favoris) est calculée une fois et gardée tant que rien ne change ; avant, chaque image du défilement refaisait tout pour le millier de plugins de REAPER.
 - Le glissement de la liste est animé à la fréquence de l'écran (60 Hz ou plus) au lieu de 30 Hz, avec un amorti doux ; seule la zone de la liste est redessinée pendant le glissement.

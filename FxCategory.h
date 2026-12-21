@@ -118,7 +118,7 @@ namespace FxCat
                   "wack", "pipeline", "vibe", "ensemble", "modul", "doubler" }) || word ({ "trem", "uni" }))  return mod;
         if (has ({ "drive", "distort", "fuzz", "screamer", "doorn", "peachy", "darkbass", "thorn", "saturat", "crush", "pickle",
                   "klon", "muff", "boost", "tube", "overdrive", "exciter", "tolana", "patina" }) || word ({ "od", "rat", "dist", "sat" })) return drive;
-        if (has ({ "compress", "gate", "limit", "expander", "transient", "dynamic", "reacomp", "squeez", "sustain", "grinder", "lmix", "hush", "denois" })
+        if (has ({ "compress", "gate", "limit", "expander", "transient", "dynamic", "reacomp", "squeez", "sustain", "grinder", "lmix", "hush", "denois", "glued" })
             || word ({ "comp", "ngate", "509" }))                                                                   return dynamics;
         if (has ({ "equaliz", "reaeq", "graphic", "parametric", "tone stack", "qmix", "mastermix", "breath" }) || word ({ "eq" }))          return eq;
         if (has ({ "volume", "utility", "meter", "analy", "scope", "stereo", "width", "routing", "spectr",
@@ -129,7 +129,7 @@ namespace FxCat
     // icônes propres à un plugin (sinon celle de sa famille)
     // v1.18.96 : une icône pour chaque plugin NINE HANDS | DSP qui avait la prise « effet inconnu »
     enum Icon { iconFamily = 0, iconTube, iconBassHead, iconLunchbox, iconRiser, iconGear, iconCave, iconCeiling, iconVu,
-                iconDisc, iconFader, iconEqCurve, iconTurntable, iconHourglass, iconCassette, iconAir, iconHush, iconGrain };
+                iconDisc, iconFader, iconEqCurve, iconTurntable, iconHourglass, iconCassette, iconAir, iconHush, iconGrain, iconGlue };
     inline int iconOf (const juce::String& fullName)
     {
         const auto n = shortName (fullName).toLowerCase();
@@ -138,7 +138,7 @@ namespace FxCat
             { "grinder", iconGear }, { "lascaux", iconCave }, { "lmix", iconCeiling }, { "loudmix", iconVu },
             { "mastermix", iconDisc }, { "premix", iconFader }, { "qmix", iconEqCurve }, { "spindeck", iconTurntable },
             { "timeless", iconHourglass }, { "tolana", iconCassette }, { "audiotape", iconCassette },
-            { "breath", iconAir }, { "hush", iconHush }, { "patina", iconGrain } };
+            { "breath", iconAir }, { "hush", iconHush }, { "patina", iconGrain }, { "glued", iconGlue } };
         for (auto& x : k) if (n.contains (x.first)) return x.second;
         return iconFamily;
     }
@@ -284,6 +284,14 @@ namespace FxCat
                         dot (d.first, d.second, 1.9f);
                     p.startNewSubPath (P (17.5f, 4.5f)); p.lineTo (P (13.0f, 11.0f));
                     g.setColour (c.withMultipliedAlpha (0.55f)); g.strokePath (p, PathStrokeType (stroke * 0.7f)); g.setColour (c);
+                    return;
+                case iconGlue:          // Glued : deux blocs collés, goutte de colle sur le joint
+                    g.drawRoundedRectangle (R (2.5f, 11.0f, 9.5f, 9.5f), 1.4f * k, stroke);
+                    g.drawRoundedRectangle (R (12.0f, 11.0f, 9.5f, 9.5f), 1.4f * k, stroke);
+                    p.startNewSubPath (P (12.0f, 2.5f));
+                    p.cubicTo (P (14.8f, 5.6f), P (15.2f, 7.0f), P (12.0f, 8.6f));
+                    p.cubicTo (P (8.8f, 7.0f), P (9.2f, 5.6f), P (12.0f, 2.5f));
+                    g.fillPath (p);
                     return;
                 default: break;
             }

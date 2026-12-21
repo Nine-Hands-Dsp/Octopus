@@ -2414,6 +2414,7 @@ private:
             { "coilmines",    "Pickup modeler: puts one of 58 measured pickups in place of the guitar's own pickup, neck, bridge or both, with A/B sets, Morph, named guitar profiles, an intensify range on Morph and a profile of your own pickup, by listening to you play or by a sweep through an earbud laid on the pickup." },
             { "breath",       "Dynamic high-end enhancer : adds air and presence to vocals, guitars and mixes without harshness." },
             { "hush",         "Real-time noise reduction for guitar: removes background hiss and hum while you play, without the choppy feel of a noise gate." },
+            { "glued",        "Bus compressor with VCA feedback: 2:1, 4:1 and 10:1 ratios, Auto release, Range, Mix, detector low cut, peak clip and external sidechain to glue a mix together." },
             { "patina",       "Lo-fi colour : noise, wobble, distortion, digital, space and magnetic modules to age any sound." },
             { "509",          "500-series strip: console preamp, compressor, EQ and limiter (PreMix, CompMix, QMix, LMix) in one rack." },
             { "backdraft",    "One-click riser: reverse reverb swells that build up into the next hit." },
