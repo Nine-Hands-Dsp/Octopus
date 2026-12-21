@@ -109,7 +109,7 @@ namespace FxCat
             || word ({ "amp", "nam", "head", "stack" }))                                                     return amp;
         if (has ({ "ring think", "textur", "freeze", "ebow", "fantomine", "theremin", "granular", "synth",
                   "sitar", "jawari", "freakout", "freqout", "feedback", "infinite", "fm-9", "to midi", "coilmines", "pickup", "spindeck" }) || word ({ "arc", "ring", "omi" })) return special;
-        if (has ({ "whammy", "wharry", "octav", "pitch", "semitone", "harmoni", "capo", "transpos", "fog z", "pog" })
+        if (has ({ "whammy", "wharry", "octav", "pitch", "semitone", "harmoni", "capo", "transpos", "fog z", "pog", "noize" })
             || word ({ "fog" }))                                                                              return pitch;
         if (has ({ "crycat", "wah", "envelope", "filter", "autowah", "talk" }) || word ({ "cry" }))         return filter;
         if (has ({ "delay", "echo", "tape", "space sonar", "timeless" }))                                                               return delay;
@@ -129,7 +129,7 @@ namespace FxCat
     // icônes propres à un plugin (sinon celle de sa famille)
     // v1.18.96 : une icône pour chaque plugin NINE HANDS | DSP qui avait la prise « effet inconnu »
     enum Icon { iconFamily = 0, iconTube, iconBassHead, iconLunchbox, iconRiser, iconGear, iconCave, iconCeiling, iconVu,
-                iconDisc, iconFader, iconEqCurve, iconTurntable, iconHourglass, iconCassette, iconAir, iconHush, iconGrain, iconGlue };
+                iconDisc, iconFader, iconEqCurve, iconTurntable, iconHourglass, iconCassette, iconAir, iconHush, iconGrain, iconGlue, iconGlitch };
     inline int iconOf (const juce::String& fullName)
     {
         const auto n = shortName (fullName).toLowerCase();
@@ -138,7 +138,7 @@ namespace FxCat
             { "grinder", iconGear }, { "lascaux", iconCave }, { "lmix", iconCeiling }, { "loudmix", iconVu },
             { "mastermix", iconDisc }, { "premix", iconFader }, { "qmix", iconEqCurve }, { "spindeck", iconTurntable },
             { "timeless", iconHourglass }, { "tolana", iconCassette }, { "audiotape", iconCassette },
-            { "breath", iconAir }, { "hush", iconHush }, { "patina", iconGrain }, { "glued", iconGlue } };
+            { "breath", iconAir }, { "hush", iconHush }, { "patina", iconGrain }, { "glued", iconGlue }, { "noize", iconGlitch } };
         for (auto& x : k) if (n.contains (x.first)) return x.second;
         return iconFamily;
     }
@@ -292,6 +292,13 @@ namespace FxCat
                     p.cubicTo (P (14.8f, 5.6f), P (15.2f, 7.0f), P (12.0f, 8.6f));
                     p.cubicTo (P (8.8f, 7.0f), P (9.2f, 5.6f), P (12.0f, 2.5f));
                     g.fillPath (p);
+                    return;
+                case iconGlitch:        // Noize : onde coupée en tranches décalées, qui monte
+                    p.startNewSubPath (P (2.5f, 18.5f)); p.lineTo (P (5.0f, 12.5f)); p.lineTo (P (7.5f, 18.5f));
+                    p.startNewSubPath (P (8.5f, 14.5f)); p.lineTo (P (11.0f, 7.5f)); p.lineTo (P (13.5f, 14.5f));
+                    p.startNewSubPath (P (14.5f, 10.5f)); p.lineTo (P (18.0f, 2.5f)); p.lineTo (P (21.5f, 10.5f));
+                    g.strokePath (p, st);
+                    g.fillRect (R (11.5f, 18.0f, 6.0f, 1.7f)); g.fillRect (R (18.8f, 14.6f, 3.0f, 1.7f)); g.fillRect (R (3.0f, 6.0f, 4.0f, 1.7f));
                     return;
                 default: break;
             }

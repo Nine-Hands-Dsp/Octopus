@@ -2387,6 +2387,7 @@ private:
             { "strong pickle","Fuzz in the spirit of the Way Huge Swollen Pickle: huge, thick and sustaining fuzz." },
             { "wharry",       "Pitch shifter in the spirit of the DigiTech Whammy 5: 21 programs (Whammy, Detune, Harmony), CLASSIC / CHORDS, expression pedal that tilts on screen, GLIDE, TONE, MIX." },
             { "fog z",        "Polyphonic octave generator in the spirit of the EHX POG2: -2/-1/+1/+2 octaves on every string, Attack swell, resonant LP filter, Detune, 8 presets on the knob." },
+            { "noize",        "Chaotic octave shifter in the spirit of the Tallon Electric The Noise: +1 and +2 octaves on two footswitches (hold or latch), torn apart by PANIC, CHAOS and SPEED, with a RISE of up to 1.5 s." },
             { "semitones",    "Transposition in the spirit of the Solar CHUG Capo: play in another key without retuning." },
             { "pipeline",     "Pitch vibrato in the spirit of the EarthQuaker Aqueduct, with several modulation shapes." },
             { "small tone",   "Analog chorus in the spirit of the EHX Small Clone: RATE and DIN. / DEPTH, lush watery swirl, tempo sync on the STATUS LED." },

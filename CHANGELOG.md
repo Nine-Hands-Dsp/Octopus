@@ -1,5 +1,8 @@
 # Octopus — changelog
 
+## 1.18.133 (21 déc. 2026)
+- Fenêtre ADD AN EFFECT : Noize rangé dans la famille Pitch, avec sa propre icône (onde coupée en tranches décalées) et sa description au survol.
+
 ## 1.18.132 (21 déc. 2026)
 - Menu MIDI > « Chocolate pedal : CubeSuite profiles » : charge dans le pédalier M-VAVE Chocolate Plus un profil exporté par CubeSuite (.fcp), sans ouvrir CubeSuite. Octopus envoie le fichier comme le bouton « Import » de CubeSuite (mêmes messages SysEx, par blocs de 1024 octets) ; l'avancement puis « loaded » s'affichent sur la ligne d'état.
 - Les profils sont rangés dans le dossier d'Octopus (Nine Hands DSP\Octopus\Chocolate) : « Add a CubeSuite file (.fcp)... » en ajoute un, « Open the profiles folder » ouvre le dossier ; le dernier profil chargé est coché.
