@@ -204,6 +204,8 @@ public:
     void midiProgram (int channel, int program);
     void paramInput (int target, float value);         // paramètre du plugin (automation / MIDI learn de REAPER)
     int learnTarget = -1;                               // en attente d'un CC
+    void syncMidiTrack (bool announce);                 // v1.18.134 : piste cachée du contrôleur MIDI
+    juce::String midiWarn;
     bool showMidi = false;                              // v1.18.131 : MIDI reçu affiché sur la ligne d'état (non enregistré)
     int ccOf (int t) const { return cc[(size_t) t]; }
     bool latching (int t) const { return latch[(size_t) t]; }

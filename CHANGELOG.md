@@ -1,5 +1,10 @@
 # Octopus — changelog
 
+## 1.18.134 (23 déc. 2026)
+- Menu MIDI > « MIDI controller » : choix du contrôleur MIDI (pédalier) parmi les entrées MIDI de REAPER, enregistré pour tous les Octopus. À chaque ouverture, Octopus crée une piste cachée « Octopus MIDI » (absente de l'arrangement et du mixer) qui écoute ce contrôleur, armée en mode « aucun enregistrement », et n'envoie que son MIDI à la piste d'Octopus. La piste d'Octopus garde l'entrée de la guitare. « None » supprime la piste cachée.
+- Si une autre piste envoie déjà le même contrôleur à Octopus (piste MIDI faite à la main), la ligne d'état le signale : chaque appui arriverait deux fois. Contrôleur débranché ou désactivé dans REAPER : signalé, la piste est gardée.
+- Pistes cachées des presets pré-chargés : nom court « Octopus preset 1 » (sans l'identifiant {…}) dans la fenêtre de routage de REAPER ; elles sont reconnues par une donnée de piste. Les pistes des projets précédents sont renommées à l'ouverture.
+
 ## 1.18.133 (21 déc. 2026)
 - Fenêtre ADD AN EFFECT : Noize rangé dans la famille Pitch, avec sa propre icône (onde coupée en tranches décalées) et sa description au survol.
 

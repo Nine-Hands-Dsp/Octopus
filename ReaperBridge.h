@@ -70,6 +70,8 @@ public:
     int  slotsPresent() override;
     int  slotActive() const override { return slotWanted; }
     void slotSyncMix() override;
+    juce::StringArray midiInputs() override;
+    juce::String midiTrack (const juce::String& device) override;
 
 private:
     struct Api;                               // pointeurs vers les fonctions de l'API de REAPER
@@ -104,6 +106,15 @@ private:
     int slotWanted = -1;                                // emplacement piloté, -1 = la piste d'Octopus
     void* slotCache[8] {};
     juce::String slotName (int k) const;
+    juce::String trackExt (void* tr, const char* key);
+    void setTrackExt (void* tr, const char* key, const juce::String& v);
+    void setTrackName (void* tr, const juce::String& name);
+    int  slotIndexOf (void* tr);                        // emplacement de cet Octopus porté par la piste, -1 sinon
+    bool isOwnTrack (void* tr);                         // piste cachée de cet Octopus (emplacement ou MIDI)
+    void* insertOwnTrack();
+    void deleteOwnTrack (void* tr);
+    void* midiCache = nullptr;
+    void* midiTrackPtr();
     void* slotTrack (int k);
     int  markerIndex (void* tr);
     int  sendIndex (void* dest);
