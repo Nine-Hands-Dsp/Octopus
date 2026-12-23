@@ -4911,6 +4911,18 @@ private:
         midi.addSeparator();
         midi.addItem (604, "MIDI monitor : show incoming CC / PC on the screen", true, eng.showMidi);
         midi.addSeparator();
+        // v1.18.134 : contrôleur MIDI reçu par une piste cachée (réglage commun à tous les Octopus)
+        {
+            PopupMenu ins;
+            midiIns = eng.chainHost().midiInputs();
+            const auto curIn = OctoSettings::text ("midiInput");
+            ins.addItem (869, "None (Octopus's track input only)", true, curIn.isEmpty());
+            ins.addSeparator();
+            for (int i = 0; i < jmin (60, midiIns.size()); ++i)
+                ins.addItem (870 + i, midiIns[i], true, midiIns[i] == curIn);
+            if (curIn.isNotEmpty() && ! midiIns.contains (curIn)) ins.addItem (868, curIn + "  (not connected)", false, true);
+            midi.addSubMenu ("MIDI controller : " + (curIn.isNotEmpty() ? curIn : String ("none")), ins, midiIns.size() > 0 || curIn.isNotEmpty());
+        }
         // v1.18.132 : profils CubeSuite envoyés au pédalier Chocolate
         {
             PopupMenu choc, ports;
@@ -4956,6 +4968,12 @@ private:
         if (r == 600) { eng.learnTarget = -1; return true; }
         if (r == 601) { eng.setProgramChange (! eng.programChange); return true; }
         if (r == 602) { eng.resetMidi(); return true; }
+        if (r == 869 || (r >= 870 && r < 930 && r - 870 < midiIns.size()))
+        {
+            OctoSettings::setText ("midiInput", r == 869 ? String() : midiIns[r - 870]);
+            eng.syncMidiTrack (true);
+            return true;
+        }
         if (r >= 700 && r < 760 && r - 700 < chocProfiles.size()) { loadChocolate (chocProfiles[r - 700]); return true; }
         if (r == 690) { addChocolateProfile(); return true; }
         if (r == 691) { Chocolate::profileFolder().createDirectory(); Chocolate::profileFolder().startAsProcess(); return true; }
@@ -4973,6 +4991,7 @@ private:
     // v1.18.132 : profils CubeSuite du pédalier Chocolate
     Array<File> chocProfiles;
     Array<MidiDeviceInfo> chocPorts;
+    StringArray midiIns;                                   // v1.18.134 : entrées MIDI de REAPER (menu)
     int chocSerial = -1;
     void loadChocolate (const File& f)
     {

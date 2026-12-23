@@ -115,6 +115,11 @@ public:
     virtual int  slotActive() const { return -1; }
     virtual void slotSyncMix() {}                                           // v1.18.119 : fader / pan / mute de la piste d'Octopus recopiés
 
+    // v1.18.134 : piste cachée qui reçoit le contrôleur MIDI choisi (pédalier) et l'envoie à la piste d'Octopus.
+    // device vide : la piste est supprimée. Renvoie un avertissement à afficher, vide si tout va bien.
+    virtual juce::StringArray midiInputs() { return {}; }
+    virtual juce::String midiTrack (const juce::String& /*device*/) { return {}; }
+
     // presets du plugin : probe = lire aussi les noms (REAPER ne donne que le nombre : chaque preset est chargé
     // un instant puis l'état exact du plugin est rétabli)
     virtual PluginPresets presets (int index, bool probe) = 0;

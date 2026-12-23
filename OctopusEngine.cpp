@@ -1,4 +1,5 @@
 #include "OctopusEngine.h"
+#include "OctoSettings.h"
 #include "FxCategory.h"
 #include "Routing.h"
 
@@ -58,7 +59,23 @@ void OctopusEngine::tick()
     if (fillIdx >= 0 && juce::Time::getMillisecondCounterHiRes() >= fillAt) { const int f = fillIdx; fillIdx = -1; fillStates (f); }
     preloadTick();                                                             // v1.18.118
     if (tickCount % 8 == 3) host.tidyWindowTitles();                          // v1.18.127 : titres des fenêtres d'effets
+    if (tickCount % 60 == 17) syncMidiTrack (false);                          // v1.18.134 : piste MIDI cachée (~toutes les 2 s)
     if (! msg.isEmpty() && juce::Time::getMillisecondCounterHiRes() >= msgUntil) { msg = {}; ++gen; }
+}
+
+// v1.18.134 : contrôleur MIDI choisi dans le menu (réglage commun à tous les Octopus) -> piste cachée « Octopus MIDI »
+void OctopusEngine::syncMidiTrack (bool announce)
+{
+    if (! host.ready()) return;
+    const auto dev = OctoSettings::text ("midiInput");
+    const auto w = host.midiTrack (dev);
+    if (w != midiWarn || announce)
+    {
+        midiWarn = w;
+        if (w.isNotEmpty()) say (w, 9000.0);
+        else if (announce) say (dev.isEmpty() ? juce::String ("MIDI controller : none (hidden MIDI track removed)")
+                                              : "MIDI controller : " + dev, 5000.0);
+    }
 }
 
 void OctopusEngine::refreshNow()

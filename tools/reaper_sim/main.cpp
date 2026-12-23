@@ -32,7 +32,7 @@ static const juce::StringArray kUserPresets { "My lead" };
 static juce::File gUserIni;
 struct FakeTrack;
 struct FakeSend { FakeTrack* dest = nullptr; std::map<String, double> v; };
-struct FakeTrack { String name; std::vector<FakeFx> fx, rec; int recArm = 0, nchan = 2; std::map<String, double> info; std::vector<FakeSend> sends; };
+struct FakeTrack { String name; std::vector<FakeFx> fx, rec; int recArm = 0, nchan = 2; std::map<String, double> info; std::vector<FakeSend> sends; std::map<String, String> ext; };
 static juce::File gResource;              // dossier de ressources de REAPER simulé (effets JS de routage)
 static int gPlayState = 0;
 
@@ -223,13 +223,28 @@ namespace api
     // v1.18.118 : envois entre pistes
     int CreateTrackSend (void* t, void* d) { T (t)->sends.push_back ({ T (d), {} }); return (int) T (t)->sends.size() - 1; }
     bool RemoveTrackSend (void* t, int, int i) { auto& v = T (t)->sends; if (i < 0 || i >= (int) v.size()) return false; v.erase (v.begin() + i); return true; }
-    int GetTrackNumSends (void* t, int cat) { return cat == 0 ? (int) T (t)->sends.size() : 0; }
-    void* GetSetTrackSendInfo (void* t, int, int i, const char* p, void*) { auto& v = T (t)->sends; return i >= 0 && i < (int) v.size() && String (p) == "P_DESTTRACK" ? (void*) v[(size_t) i].dest : nullptr; }
+    static std::vector<FakeTrack*> receivers (void* t) { std::vector<FakeTrack*> r; for (auto& x : gTracks) for (auto& sd : x->sends) if (sd.dest == t) r.push_back (x.get()); return r; }
+    int GetTrackNumSends (void* t, int cat) { return cat == 0 ? (int) T (t)->sends.size() : (cat < 0 ? (int) receivers (t).size() : 0); }
+    void* GetSetTrackSendInfo (void* t, int cat, int i, const char* p, void*)
+    {
+        if (cat < 0) { auto r = receivers (t); return i >= 0 && i < (int) r.size() && String (p) == "P_SRCTRACK" ? (void*) r[(size_t) i] : nullptr; }
+        auto& v = T (t)->sends; return i >= 0 && i < (int) v.size() && String (p) == "P_DESTTRACK" ? (void*) v[(size_t) i].dest : nullptr;
+    }
     bool SetTrackSendInfo_Value (void* t, int, int i, const char* p, double x) { auto& v = T (t)->sends; if (i < 0 || i >= (int) v.size()) return false; v[(size_t) i].v[String (p)] = x; return true; }
-    bool SetMediaTrackInfo_Value (void* t, const char* p, double v) { if (String (p) == "I_NCHAN") { T (t)->nchan = (int) v; return true; } T (t)->info[String (p)] = v; return true; }
+    bool SetMediaTrackInfo_Value (void* t, const char* p, double v) { if (String (p) == "I_NCHAN") { T (t)->nchan = (int) v; return true; } if (String (p) == "I_RECARM") { T (t)->recArm = (int) v; return true; } T (t)->info[String (p)] = v; return true; }
+    // v1.18.134 : entrées MIDI de REAPER, réceptions (catégorie -1)
+    int GetNumMIDIInputs() { return 3; }
+    bool GetMIDIInputName (int d, char* b, int sz) { static const char* n[] = { "FootCtrlPlus-bt", "Arturia KeyStep 37", "FootCtrlPlus" }; if (d < 0 || d > 2) return false; copyOut (n[d], b, sz); return true; }
     bool GetSetMediaTrackInfo_String (void* t, const char* p, char* s, bool set)
     {
-        if (String (p) != "P_NAME") return false;
+        const String k (p);
+        if (k.startsWith ("P_EXT:"))                                   // v1.18.134 : données de piste
+        {
+            auto& e = T (t)->ext[k.substring (6)];
+            if (set) e = String::fromUTF8 (s); else copyOut (e, s, 256);
+            return true;
+        }
+        if (k != "P_NAME") return false;
         if (set) T (t)->name = String::fromUTF8 (s); else copyOut (T (t)->name, s, 256);
         return true;
     }
@@ -380,7 +395,7 @@ public:
             F(TrackFX_SetParamNormalized), F(TrackFX_AddByName), F(TrackFX_Delete), F(TrackFX_CopyToTrack), F(TrackFX_Show), F(GetTrackName),
             F(ValidatePtr2), F(Undo_BeginBlock2), F(Undo_EndBlock2), F(PreventUIRefresh), F(GetTrackStateChunk), F(SetTrackStateChunk),
             F(InsertTrackInProject), F(DeleteTrack), F(GetTrack), F(CountTracks), F(EnumInstalledFX), F(GetAppVersion), F(GetMediaTrackInfo_Value), F(GetPlayStateEx), F(SetMediaTrackInfo_Value), F(GetResourcePath), F(GetSetMediaTrackInfo_String),
-            F(CreateTrackSend), F(RemoveTrackSend), F(GetTrackNumSends), F(GetSetTrackSendInfo), F(SetTrackSendInfo_Value)
+            F(CreateTrackSend), F(RemoveTrackSend), F(GetTrackNumSends), F(GetSetTrackSendInfo), F(SetTrackSendInfo_Value), F(GetNumMIDIInputs), F(GetMIDIInputName)
             #undef F
         };
         auto it = m.find (name);
@@ -911,7 +926,7 @@ int main()
         eng.refreshNow(); eng.save (49);                                // 9B
         eng.clear (50);                                                 // 9C vide
         eng.load (48);
-        auto slotOf = [&] (int k) -> FakeTrack* { for (auto& t : gTracks) if (t->name.startsWith ("Octopus preset " + String (k + 1) + " ")) return t.get(); return nullptr; };
+        auto slotOf = [&] (int k) -> FakeTrack* { for (auto& t : gTracks) if (t->name == "Octopus preset " + String (k + 1)) return t.get(); return nullptr; };
         auto sendTo = [&] (FakeTrack* d) -> FakeSend* { for (auto& sd : tr.sends) if (sd.dest == d) return &sd; return nullptr; };
         auto on = [] (FakeTrack* t, const char* k) { auto it = t->info.find (k); return it == t->info.end() || it->second > 0.5; };
         // ce qu'on entend : la piste d'Octopus ne sort plus directement ; un seul envoi ouvert vers une piste calculée
@@ -1060,6 +1075,58 @@ int main()
         gParent = nullptr;
     }
 
+    // ---- v1.18.134 : noms courts des pistes cachées (projets précédents renommés), piste MIDI cachée
+    {
+        gParent = &tr;
+        tr.fx.clear(); tr.rec.clear(); tr.sends.clear(); tr.info.clear(); tr.recArm = 1;
+        auto o = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); o.token = &token; tr.fx.push_back (o);
+        auto legacy = std::make_unique<FakeTrack>(); legacy->name = "Octopus preset 3 " + o.guid;
+        auto* lg = legacy.get(); gTracks.push_back (std::move (legacy));
+        ReaperBridge b4 ([&] { return token; });
+        b4.attach (&host);
+        b4.ready();
+        const int present = b4.slotsPresent();
+        check ((present & 4) != 0 && lg->name == "Octopus preset 3" && lg->ext["nh_octopus_slot"] == o.guid + " 2",
+               "piste d'un projet précédent : reconnue, marquée, renommée « Octopus preset 3 » (sans l'identifiant)");
+        auto midiOf = [&] { for (auto& t : gTracks) if (t->ext["nh_octopus_midi"] == o.guid) return t.get(); return (FakeTrack*) nullptr; };
+        const auto w = b4.midiTrack ("FootCtrlPlus-bt");
+        auto* mt = midiOf();
+        bool sendOk = false;
+        if (mt != nullptr) for (auto& sd : mt->sends) sendOk |= sd.dest == &tr && sd.v["I_SRCCHAN"] == -1.0 && sd.v["I_MIDIFLAGS"] == 0.0;
+        check (w.isEmpty() && mt != nullptr && mt->name == "Octopus MIDI" && mt->info["B_SHOWINTCP"] == 0.0 && mt->info["B_SHOWINMIXER"] == 0.0
+               && mt->info["I_RECINPUT"] == 4096.0 && mt->info["I_RECMODE"] == 2.0 && mt->info["I_RECMON"] == 1.0 && mt->recArm == 1
+               && mt->info["B_MAINSEND"] == 0.0 && sendOk,
+               "piste MIDI cachée : entrée FootCtrlPlus-bt, armée sans enregistrement, MIDI seul envoyé à Octopus");
+        const size_t nTracks = gTracks.size();
+        b4.midiTrack ("FootCtrlPlus-bt");
+        check (gTracks.size() == nTracks && midiOf() == mt && mt->sends.size() == 1, "piste MIDI : rien n'est recréé au contrôle suivant");
+        b4.midiTrack ("Arturia KeyStep 37");
+        check (midiOf() == mt && mt->info["I_RECINPUT"] == 4096.0 + 32.0, "autre contrôleur : même piste, entrée changée");
+        auto u = std::make_unique<FakeTrack>(); u->name = "Track 8"; u->info["I_RECINPUT"] = 4096.0 + 32.0; u->sends.push_back ({ &tr, {} });
+        auto* up = u.get(); gTracks.push_back (std::move (u));
+        const auto w2 = b4.midiTrack ("Arturia KeyStep 37");
+        check (w2.contains ("also sends") && w2.contains ("twice"), "piste MIDI faite à la main qui envoie le même contrôleur : signalée : " + w2);
+        for (size_t i = 0; i < gTracks.size(); ++i) if (gTracks[i].get() == up) { gTracks.erase (gTracks.begin() + (long) i); break; }
+        const auto w3 = b4.midiTrack ("Pédalier absent");
+        check (w3.contains ("not found") && midiOf() == mt, "contrôleur absent : signalé, piste gardée");
+        b4.midiTrack ({});
+        check (midiOf() == nullptr && gTracks.size() == nTracks - 1, "aucun contrôleur : piste MIDI supprimée");
+        // le moteur applique le réglage commun (fichier de réglages d'Octopus)
+        OctoSettings::setText ("midiInput", "FootCtrlPlus");
+        {
+            OctopusEngine e4 (b4);
+            e4.refreshNow();
+            e4.syncMidiTrack (true);
+            check (midiOf() != nullptr && midiOf()->info["I_RECINPUT"] == 4096.0 + 64.0 && e4.message().contains ("FootCtrlPlus"),
+                   "réglage « MIDI controller » : la piste est créée au lancement d'Octopus");
+        }
+        OctoSettings::setText ("midiInput", {});
+        b4.midiTrack ({});
+        for (size_t i = 0; i < gTracks.size(); ++i) if (gTracks[i].get() == lg) { gTracks.erase (gTracks.begin() + (long) i); break; }
+        tr.recArm = 0;
+        gParent = nullptr;
+    }
+
     // ---- v1.18.121 : nouvelle instance d'Octopus = presets pré-chargés par défaut ; la chaîne en place reste jouée, sans preset
     {
         gParent = &tr;
@@ -1072,7 +1139,7 @@ int main()
         e3.refreshNow();
         for (int t = 0; t < 20; ++t) e3.tick();
         FakeTrack* s0 = nullptr;
-        for (auto& t : gTracks) if (t->name.startsWith ("Octopus preset 1 ")) s0 = t.get();
+        for (auto& t : gTracks) if (t->name == "Octopus preset 1") s0 = t.get();
         check (e3.preloadOn() && tr.fx.size() == 1 && s0 != nullptr && s0->fx.size() == 2 && e3.current() == -1 && e3.blocks().size() == 1,
                "nouvelle instance : presets pré-chargés d'office, la chaîne en place jouée sur sa piste cachée, aucun preset en cours");
         e3.setPreload (false);                                         // STUDIO

@@ -114,6 +114,8 @@ struct ReaperBridge::Api
     int   (*GetTrackNumSends) (void* track, int category) = nullptr;
     void* (*GetSetTrackSendInfo) (void* track, int category, int idx, const char* parm, void* set) = nullptr;
     bool  (*SetTrackSendInfo_Value) (void* track, int category, int idx, const char* parm, double v) = nullptr;
+    int   (*GetNumMIDIInputs)() = nullptr;                                                       // v1.18.134
+    bool  (*GetMIDIInputName) (int dev, char* nameOut, int sz) = nullptr;
 
     bool core() const
     {
@@ -215,6 +217,8 @@ void ReaperBridge::resolve()
     getApi (reaper, a.GetTrackNumSends, "GetTrackNumSends");
     getApi (reaper, a.GetSetTrackSendInfo, "GetSetTrackSendInfo");
     getApi (reaper, a.SetTrackSendInfo_Value, "SetTrackSendInfo_Value");
+    getApi (reaper, a.GetNumMIDIInputs, "GetNumMIDIInputs");
+    getApi (reaper, a.GetMIDIInputName, "GetMIDIInputName");
 }
 
 // la piste qui héberge CETTE instance (pas les autres pistes du projet) : armée ? REAPER enregistre-t-il ?
@@ -898,10 +902,7 @@ void ReaperBridge::tidyWindowTitles()
     {
         auto* tr = api->GetTrack (project, t);
         if (tr == nullptr || tr == home) continue;
-        char buf[256] = {};
-        if (! api->GetSetMediaTrackInfo_String (tr, "P_NAME", buf, false)) continue;
-        const auto nm = utf8 (buf);
-        if (nm.startsWith ("Octopus preset ") && nm.endsWith (selfGuid)) tidy (tr, 0);
+        if (slotIndexOf (tr) >= 0) tidy (tr, 0);
     }
 }
 
@@ -923,9 +924,63 @@ void ReaperBridge::relocate()
     locateSelf();
 }
 
+// v1.18.134 : les pistes cachées portent un nom court (« Octopus preset 1 ») ; elles sont reconnues par une donnée de
+// piste (P_EXT) qui contient l'identifiant de leur Octopus. Les envois de la piste d'Octopus (fenêtre de routage de
+// REAPER) n'affichent donc plus « Octopus preset 1 {B8C4F949-...} ».
 juce::String ReaperBridge::slotName (int k) const
 {
-    return "Octopus preset " + juce::String (k + 1) + " " + selfGuid;
+    return "Octopus preset " + juce::String (k + 1);
+}
+
+juce::String ReaperBridge::trackExt (void* tr, const char* key)
+{
+    if (tr == nullptr || api->GetSetMediaTrackInfo_String == nullptr) return {};
+    char buf[512] = {};
+    const juce::String k = juce::String ("P_EXT:") + key;
+    return api->GetSetMediaTrackInfo_String (tr, k.toRawUTF8(), buf, false) ? utf8 (buf) : juce::String();
+}
+
+void ReaperBridge::setTrackExt (void* tr, const char* key, const juce::String& v)
+{
+    if (tr == nullptr || api->GetSetMediaTrackInfo_String == nullptr) return;
+    const juce::String k = juce::String ("P_EXT:") + key;
+    juce::HeapBlock<char> b ((size_t) v.getNumBytesAsUTF8() + 1);
+    std::strcpy (b.get(), v.toRawUTF8());
+    api->GetSetMediaTrackInfo_String (tr, k.toRawUTF8(), b.get(), true);
+}
+
+void ReaperBridge::setTrackName (void* tr, const juce::String& name)
+{
+    juce::HeapBlock<char> nb ((size_t) name.getNumBytesAsUTF8() + 1);
+    std::strcpy (nb.get(), name.toRawUTF8());
+    api->GetSetMediaTrackInfo_String (tr, "P_NAME", nb.get(), true);
+}
+
+int ReaperBridge::slotIndexOf (void* tr)
+{
+    if (tr == nullptr || tr == home || selfGuid.isEmpty() || api->GetSetMediaTrackInfo_String == nullptr) return -1;
+    const auto ext = trackExt (tr, "nh_octopus_slot");
+    if (ext.startsWith (selfGuid + " "))
+    {
+        const int k = ext.fromLastOccurrenceOf (" ", false, false).getIntValue();
+        return juce::isPositiveAndBelow (k, 8) ? k : -1;
+    }
+    if (ext.isNotEmpty()) return -1;
+    // piste d'une version précédente (nom long avec l'identifiant) : marquée et renommée au passage
+    char buf[256] = {};
+    if (! api->GetSetMediaTrackInfo_String (tr, "P_NAME", buf, false)) return -1;
+    const auto nm = utf8 (buf);
+    if (! nm.startsWith ("Octopus preset ") || ! nm.endsWith (" " + selfGuid)) return -1;
+    const int k = nm.fromFirstOccurrenceOf ("Octopus preset ", false, false).getIntValue() - 1;
+    if (! juce::isPositiveAndBelow (k, 8)) return -1;
+    setTrackExt (tr, "nh_octopus_slot", selfGuid + " " + juce::String (k));
+    setTrackName (tr, slotName (k));
+    return k;
+}
+
+bool ReaperBridge::isOwnTrack (void* tr)
+{
+    return slotIndexOf (tr) >= 0 || (tr != nullptr && selfGuid.isNotEmpty() && trackExt (tr, "nh_octopus_midi") == selfGuid);
 }
 
 int ReaperBridge::markerIndex (void* tr)
@@ -945,12 +1000,7 @@ int ReaperBridge::markerIndex (void* tr)
 void* ReaperBridge::slotTrack (int k)
 {
     if (! juce::isPositiveAndBelow (k, 8) || selfGuid.isEmpty() || api->GetSetMediaTrackInfo_String == nullptr || api->CountTracks == nullptr) return nullptr;
-    const auto name = slotName (k);
-    auto named = [&] (void* tr)
-    {
-        char buf[256] = {};
-        return tr != nullptr && api->GetSetMediaTrackInfo_String (tr, "P_NAME", buf, false) && name == utf8 (buf);
-    };
+    auto named = [&] (void* tr) { return tr != nullptr && slotIndexOf (tr) == k; };
     if (auto* c = slotCache[k]; c != nullptr && (api->ValidatePtr2 == nullptr || api->ValidatePtr2 (project, c, "MediaTrack*")) && named (c)) return c;
     slotCache[k] = nullptr;
     const int n = api->CountTracks (project);
@@ -989,6 +1039,146 @@ int ReaperBridge::slotsPresent()
     return mask;
 }
 
+// nouvelle piste juste après la piste d'Octopus et ses autres pistes cachées (même dossier)
+void* ReaperBridge::insertOwnTrack()
+{
+    int at = (int) api->GetMediaTrackInfo_Value (home, "IP_TRACKNUMBER");          // 1-based : indice 0-based de la suivante
+    while (auto* nx = api->GetTrack (project, at)) { if (! isOwnTrack (nx)) break; ++at; }
+    auto* before = api->GetTrack (project, at - 1);
+    if (api->InsertTrackInProject != nullptr) api->InsertTrackInProject (project, at, 0);
+    else api->InsertTrackAtIndex (at, false);
+    auto* tr = api->GetTrack (project, at);
+    if (tr == nullptr || tr == home) return nullptr;
+    // fin de dossier : portée par la dernière piste de l'ensemble
+    if (before != nullptr)
+    {
+        const double d = api->GetMediaTrackInfo_Value (before, "I_FOLDERDEPTH");
+        if (d < -0.5) { api->SetMediaTrackInfo_Value (before, "I_FOLDERDEPTH", 0.0); api->SetMediaTrackInfo_Value (tr, "I_FOLDERDEPTH", d); }
+    }
+    return tr;
+}
+
+void ReaperBridge::deleteOwnTrack (void* tr)
+{
+    const double d = api->GetMediaTrackInfo_Value (tr, "I_FOLDERDEPTH");
+    const int oi = (int) api->GetMediaTrackInfo_Value (tr, "IP_TRACKNUMBER") - 1;
+    if (d < -0.5 && oi > 0) if (auto* prev = api->GetTrack (project, oi - 1)) api->SetMediaTrackInfo_Value (prev, "I_FOLDERDEPTH", api->GetMediaTrackInfo_Value (prev, "I_FOLDERDEPTH") + d);
+    api->DeleteTrack (tr);
+}
+
+// ------------------------------------------------------------------ v1.18.134 : piste de contrôle MIDI cachée
+juce::StringArray ReaperBridge::midiInputs()
+{
+    juce::StringArray r;
+    if (api == nullptr || api->GetNumMIDIInputs == nullptr || api->GetMIDIInputName == nullptr) return r;
+    const int n = api->GetNumMIDIInputs();
+    for (int i = 0; i < n; ++i)
+    {
+        char buf[256] = {};
+        if (api->GetMIDIInputName (i, buf, (int) sizeof (buf)) && buf[0] != 0) r.add (utf8 (buf));
+    }
+    return r;
+}
+
+void* ReaperBridge::midiTrackPtr()
+{
+    if (selfGuid.isEmpty() || api->CountTracks == nullptr) return nullptr;
+    if (midiCache != nullptr && (api->ValidatePtr2 == nullptr || api->ValidatePtr2 (project, midiCache, "MediaTrack*"))
+        && trackExt (midiCache, "nh_octopus_midi") == selfGuid) return midiCache;
+    midiCache = nullptr;
+    const int n = api->CountTracks (project);
+    for (int t = 0; t < n; ++t)
+        if (auto* tr = api->GetTrack (project, t); tr != nullptr && tr != home && trackExt (tr, "nh_octopus_midi") == selfGuid) return midiCache = tr;
+    return nullptr;
+}
+
+// La piste reçoit le contrôleur choisi (enregistrement armé, écoute active, mode « aucun enregistrement » : rien n'est
+// jamais enregistré dessus) et n'envoie que son MIDI à la piste d'Octopus. Cachée de l'arrangement et du mixer.
+juce::String ReaperBridge::midiTrack (const juce::String& device)
+{
+    if (! ready() || home == nullptr || selfGuid.isEmpty() || ! api->presets() || api->CreateTrackSend == nullptr
+        || api->SetMediaTrackInfo_Value == nullptr || api->GetMediaTrackInfo_Value == nullptr || api->GetSetMediaTrackInfo_String == nullptr
+        || api->GetTrackNumSends == nullptr || api->GetSetTrackSendInfo == nullptr || api->SetTrackSendInfo_Value == nullptr) return {};
+    auto* tr = midiTrackPtr();
+    if (device.isEmpty())
+    {
+        if (tr != nullptr)
+        {
+            if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (1);
+            deleteOwnTrack (tr);
+            midiCache = nullptr;
+            if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (-1);
+            ready();
+        }
+        return {};
+    }
+    int dev = -1;
+    if (api->GetNumMIDIInputs != nullptr && api->GetMIDIInputName != nullptr)
+        for (int i = 0, n = api->GetNumMIDIInputs(); i < n && dev < 0; ++i)
+        {
+            char buf[256] = {};
+            if (api->GetMIDIInputName (i, buf, (int) sizeof (buf)) && utf8 (buf) == device) dev = i;
+        }
+    if (dev < 0) return "MIDI controller " + device + " not found (unplugged or turned off in REAPER's MIDI devices)";
+
+    bool changedSomething = false;
+    auto setV = [&] (void* t, const char* prm, double v)
+    {
+        if (std::abs (api->GetMediaTrackInfo_Value (t, prm) - v) > 1e-9) { api->SetMediaTrackInfo_Value (t, prm, v); changedSomething = true; }
+    };
+    if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (1);
+    if (tr == nullptr)
+    {
+        tr = insertOwnTrack();
+        if (tr != nullptr)
+        {
+            setTrackName (tr, "Octopus MIDI");
+            setTrackExt (tr, "nh_octopus_midi", selfGuid);
+            midiCache = tr;
+            changedSomething = true;
+        }
+    }
+    juce::String warn;
+    if (tr == nullptr) warn = "Could not create Octopus's MIDI track";
+    else
+    {
+        setV (tr, "B_SHOWINTCP", 0.0);
+        setV (tr, "B_SHOWINMIXER", 0.0);
+        setV (tr, "B_MAINSEND", 0.0);
+        setV (tr, "I_RECINPUT", 4096.0 + dev * 32.0);                          // MIDI, cet appareil, tous les canaux
+        setV (tr, "I_RECMODE", 2.0);                                           // aucun enregistrement (écoute seule)
+        setV (tr, "I_RECMON", 1.0);
+        setV (tr, "I_RECARM", 1.0);
+        int si = -1;
+        for (int i = 0, n = api->GetTrackNumSends (tr, 0); i < n && si < 0; ++i)
+            if (api->GetSetTrackSendInfo (tr, 0, i, "P_DESTTRACK", nullptr) == home) si = i;
+        if (si < 0) { si = api->CreateTrackSend (tr, home); changedSomething = true; }
+        if (si >= 0)
+        {
+            api->SetTrackSendInfo_Value (tr, 0, si, "I_SRCCHAN", -1.0);       // pas de son, seulement le MIDI
+            api->SetTrackSendInfo_Value (tr, 0, si, "I_MIDIFLAGS", 0.0);
+            api->SetTrackSendInfo_Value (tr, 0, si, "B_MUTE", 0.0);
+        }
+        // une autre piste qui envoie déjà ce contrôleur à Octopus : chaque appui arriverait deux fois
+        const double in = 4096.0 + dev * 32.0;
+        auto sameInput = [&] (void* t) { const double v = api->GetMediaTrackInfo_Value (t, "I_RECINPUT"); return v >= 4096.0 && ((int) v & ~31) == ((int) in & ~31); };
+        for (int i = 0, n = api->GetTrackNumSends (home, -1); i < n && warn.isEmpty(); ++i)
+            if (auto* src = api->GetSetTrackSendInfo (home, -1, i, "P_SRCTRACK", nullptr); src != nullptr && src != tr && sameInput (src))
+            {
+                char buf[256] = {};
+                const int num = (int) api->GetMediaTrackInfo_Value (src, "IP_TRACKNUMBER");
+                juce::String nm = api->GetTrackName != nullptr && api->GetTrackName (src, buf, (int) sizeof (buf)) ? utf8 (buf) : juce::String();
+                warn = "Track " + juce::String (num) + (nm.isNotEmpty() && ! nm.startsWith ("Track ") ? " (" + nm + ")" : juce::String())
+                     + " also sends " + device + " to Octopus : delete it, each press arrives twice";
+            }
+        if (warn.isEmpty() && api->GetMediaTrackInfo_Value (home, "I_RECARM") > 0.5 && sameInput (home))
+            warn = "Octopus's track already listens to " + device + " : set its input back to your guitar";
+    }
+    if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (-1);
+    if (changedSomething) ready();
+    return warn;
+}
+
 bool ReaperBridge::slotBuild (int k, const juce::String& label, const juce::StringArray& entries, int selfPos, juce::String& error)
 {
     juce::ignoreUnused (label);
@@ -1001,35 +1191,14 @@ bool ReaperBridge::slotBuild (int k, const juce::String& label, const juce::Stri
     {
         const int si = sendIndex (old);
         if (si >= 0 && api->RemoveTrackSend != nullptr) api->RemoveTrackSend (home, 0, si);
-        const double d = api->GetMediaTrackInfo_Value (old, "I_FOLDERDEPTH");
-        const int oi = (int) api->GetMediaTrackInfo_Value (old, "IP_TRACKNUMBER") - 1;
-        if (d < -0.5 && oi > 0) if (auto* prev = api->GetTrack (project, oi - 1)) api->SetMediaTrackInfo_Value (prev, "I_FOLDERDEPTH", api->GetMediaTrackInfo_Value (prev, "I_FOLDERDEPTH") + d);
-        api->DeleteTrack (old);
+        deleteOwnTrack (old);
         slotCache[k] = nullptr;
     }
-    // nouvelle piste juste après la piste d'Octopus et ses autres emplacements (même dossier)
-    int at = (int) api->GetMediaTrackInfo_Value (home, "IP_TRACKNUMBER");          // 1-based : indice 0-based de la suivante
-    for (;;)
-    {
-        auto* nx = api->GetTrack (project, at);
-        char buf[256] = {};
-        if (nx == nullptr || ! api->GetSetMediaTrackInfo_String (nx, "P_NAME", buf, false) || ! utf8 (buf).endsWith (selfGuid) || ! utf8 (buf).startsWith ("Octopus preset ")) break;
-        ++at;
-    }
-    auto* before = api->GetTrack (project, at - 1);
-    if (api->InsertTrackInProject != nullptr) api->InsertTrackInProject (project, at, 0);
-    else api->InsertTrackAtIndex (at, false);
-    auto* tr = api->GetTrack (project, at);
+    auto* tr = insertOwnTrack();
     bool ok = false;
     if (tr == nullptr || tr == home) error = "Could not create the preset track";
     else
     {
-        // fin de dossier : portée par la dernière piste de l'ensemble
-        if (before != nullptr)
-        {
-            const double d = api->GetMediaTrackInfo_Value (before, "I_FOLDERDEPTH");
-            if (d < -0.5) { api->SetMediaTrackInfo_Value (before, "I_FOLDERDEPTH", 0.0); api->SetMediaTrackInfo_Value (tr, "I_FOLDERDEPTH", d); }
-        }
         juce::StringArray chain (entries);
         chain.insert (juce::jlimit (0, chain.size(), selfPos), Routing::slotEntry());
         juce::String tc;
@@ -1037,10 +1206,8 @@ bool ReaperBridge::slotBuild (int k, const juce::String& label, const juce::Stri
         else if (! api->SetTrackStateChunk (tr, ChainChunk::withChain (tc, chain).toRawUTF8(), false)) error = "REAPER refused the preset";
         else
         {
-            const auto name = slotName (k);
-            juce::HeapBlock<char> nb ((size_t) name.getNumBytesAsUTF8() + 1);
-            std::strcpy (nb.get(), name.toRawUTF8());
-            api->GetSetMediaTrackInfo_String (tr, "P_NAME", nb.get(), true);
+            setTrackName (tr, slotName (k));
+            setTrackExt (tr, "nh_octopus_slot", selfGuid + " " + juce::String (k));
             api->SetMediaTrackInfo_Value (tr, "B_SHOWINTCP", 0.0);
             api->SetMediaTrackInfo_Value (tr, "B_SHOWINMIXER", 0.0);
             api->SetMediaTrackInfo_Value (tr, "B_MAINSEND", 1.0);
@@ -1118,10 +1285,7 @@ void ReaperBridge::slotsDrop()
         {
             const int si = sendIndex (tr);
             if (si >= 0 && api->RemoveTrackSend != nullptr) api->RemoveTrackSend (home, 0, si);
-            const double d = api->GetMediaTrackInfo_Value (tr, "I_FOLDERDEPTH");
-            const int oi = (int) api->GetMediaTrackInfo_Value (tr, "IP_TRACKNUMBER") - 1;
-            if (d < -0.5 && oi > 0) if (auto* prev = api->GetTrack (project, oi - 1)) api->SetMediaTrackInfo_Value (prev, "I_FOLDERDEPTH", api->GetMediaTrackInfo_Value (prev, "I_FOLDERDEPTH") + d);
-            api->DeleteTrack (tr);
+            deleteOwnTrack (tr);
             slotCache[k] = nullptr;
         }
     api->SetMediaTrackInfo_Value (home, "B_MAINSEND", 1.0);
