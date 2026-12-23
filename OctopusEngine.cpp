@@ -60,6 +60,7 @@ void OctopusEngine::tick()
     preloadTick();                                                             // v1.18.118
     if (tickCount % 8 == 3) host.tidyWindowTitles();                          // v1.18.127 : titres des fenêtres d'effets
     if (tickCount % 60 == 17) syncMidiTrack (false);                          // v1.18.134 : piste MIDI cachée (~toutes les 2 s)
+    if (tickCount > 240 && tickCount % 90 == 47) host.cleanOrphans();          // v1.18.135 : pistes d'un Octopus retiré (~3 s)
     if (! msg.isEmpty() && juce::Time::getMillisecondCounterHiRes() >= msgUntil) { msg = {}; ++gen; }
 }
 
@@ -2227,8 +2228,18 @@ void OctopusEngine::preloadTick()
         if (present == 0)
         {
             if (! preload) return;
+            // v1.18.135 : piste sans effet (nouvelle instance, Octopus remis sur sa piste) : le preset en cours, ou le
+            // premier de la bank, est chargé depuis la bibliothèque. Avant, la chaîne vide de la piste partait sur la piste
+            // cachée de ce preset et passait pour lui : le preset restait vide, même rappelé depuis BANKS.
+            int autoLoad = -1;
+            {
+                bool empty = true;
+                for (int i = 0, n = host.count(); i < n && empty; ++i) empty = host.info (i).isSelf;
+                const int want = cur >= 0 ? cur : viewBank * kSlots;
+                if (empty && juce::isPositiveAndBelow (want, kPresets) && presets[(size_t) want].saved) { autoLoad = want; cur = -1; }
+            }
             preload = false;
-            if (setPreload (true)) return;
+            if (setPreload (true)) { if (autoLoad >= 0) loadPreloaded (autoLoad); return; }
             // v1.18.122 : mise en place impossible pour l'instant (piste pas prête...) : nouvel essai dans 2 s, STUDIO reste
             // éteint ; après 3 échecs, le changement classique est gardé (STUDIO allumé, la ligne d'état dit pourquoi)
             if (++preloadTries < 3) { preload = true; preloadInit = false; preloadWait = -45; }

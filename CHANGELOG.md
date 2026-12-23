@@ -1,5 +1,9 @@
 # Octopus — changelog
 
+## 1.18.135 (23 déc. 2026)
+- Octopus relancé sur une piste sans effet avec un preset en cours (ex. 1A) : ce preset est chargé depuis la bibliothèque. Avant, la chaîne vide de la piste était rangée sur la piste cachée du preset et passait pour lui : le preset restait vide, même rappelé depuis BANKS. Nouvelle instance sur une piste vide : le premier preset de la bank est chargé.
+- Octopus retiré d'une piste (ou supprimé avec elle) : ses pistes cachées (presets pré-chargés, piste MIDI) sont supprimées par tout autre Octopus du projet, y compris celui remis sur la même piste ; les envois vers elles disparaissent et la piste ressort normalement. Avant, elles restaient et l'ancien preset continuait de jouer en plus du nouveau.
+
 ## 1.18.134 (23 déc. 2026)
 - Menu MIDI > « MIDI controller » : choix du contrôleur MIDI (pédalier) parmi les entrées MIDI de REAPER, enregistré pour tous les Octopus. À chaque ouverture, Octopus crée une piste cachée « Octopus MIDI » (absente de l'arrangement et du mixer) qui écoute ce contrôleur, armée en mode « aucun enregistrement », et n'envoie que son MIDI à la piste d'Octopus. La piste d'Octopus garde l'entrée de la guitare. « None » supprime la piste cachée.
 - Si une autre piste envoie déjà le même contrôleur à Octopus (piste MIDI faite à la main), la ligne d'état le signale : chaque appui arriverait deux fois. Contrôleur débranché ou désactivé dans REAPER : signalé, la piste est gardée.

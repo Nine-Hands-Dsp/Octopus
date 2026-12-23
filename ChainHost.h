@@ -119,6 +119,7 @@ public:
     // device vide : la piste est supprimée. Renvoie un avertissement à afficher, vide si tout va bien.
     virtual juce::StringArray midiInputs() { return {}; }
     virtual juce::String midiTrack (const juce::String& /*device*/) { return {}; }
+    virtual void cleanOrphans() {}                                          // v1.18.135 : pistes cachées d'un Octopus disparu
 
     // presets du plugin : probe = lire aussi les noms (REAPER ne donne que le nombre : chaque preset est chargé
     // un instant puis l'état exact du plugin est rétabli)

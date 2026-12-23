@@ -222,7 +222,16 @@ namespace api
     }
     // v1.18.118 : envois entre pistes
     int CreateTrackSend (void* t, void* d) { T (t)->sends.push_back ({ T (d), {} }); return (int) T (t)->sends.size() - 1; }
-    bool RemoveTrackSend (void* t, int, int i) { auto& v = T (t)->sends; if (i < 0 || i >= (int) v.size()) return false; v.erase (v.begin() + i); return true; }
+    bool RemoveTrackSend (void* t, int cat, int i)
+    {
+        if (cat < 0)                                                   // réception i : l'envoi de la piste source
+        {
+            int k = 0;
+            for (auto& x : gTracks) for (size_t j = 0; j < x->sends.size(); ++j) if (x->sends[j].dest == t) { if (k++ == i) { x->sends.erase (x->sends.begin() + (long) j); return true; } }
+            return false;
+        }
+        auto& v = T (t)->sends; if (i < 0 || i >= (int) v.size()) return false; v.erase (v.begin() + i); return true;
+    }
     static std::vector<FakeTrack*> receivers (void* t) { std::vector<FakeTrack*> r; for (auto& x : gTracks) for (auto& sd : x->sends) if (sd.dest == t) r.push_back (x.get()); return r; }
     int GetTrackNumSends (void* t, int cat) { return cat == 0 ? (int) T (t)->sends.size() : (cat < 0 ? (int) receivers (t).size() : 0); }
     void* GetSetTrackSendInfo (void* t, int cat, int i, const char* p, void*)
@@ -1124,6 +1133,97 @@ int main()
         b4.midiTrack ({});
         for (size_t i = 0; i < gTracks.size(); ++i) if (gTracks[i].get() == lg) { gTracks.erase (gTracks.begin() + (long) i); break; }
         tr.recArm = 0;
+        gParent = nullptr;
+    }
+
+    // ---- v1.18.135 : Octopus relancé sur une piste vide avec « 1A » comme preset en cours : 1A est chargé depuis la
+    //      bibliothèque (avant : la chaîne vide de la piste partait sur la piste cachée de 1A et passait pour lui)
+    {
+        gParent = &tr;
+        tr.fx.clear(); tr.rec.clear(); tr.sends.clear(); tr.info.clear();
+        auto o1 = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); o1.token = &token; tr.fx.push_back (o1);
+        tr.fx.push_back (makeFx ("VST3: Doorn (NINE HANDS | DSP)"));
+        tr.fx.push_back (makeFx ("VST3: Pipeline (NINE HANDS | DSP)"));
+        juce::ValueTree lib, st;
+        {
+            ReaperBridge b1 ([&] { return token; });
+            b1.attach (&host);
+            OctopusEngine e1 (b1);
+            e1.setPreload (false);
+            e1.refreshNow(); e1.save (0);
+            lib = e1.banksTree(); st = e1.toTree();
+        }
+        tr.fx.clear(); tr.sends.clear(); tr.info.clear();
+        auto o2 = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); o2.token = &token; tr.fx.push_back (o2);
+        ReaperBridge b2 ([&] { return token; });
+        b2.attach (&host);
+        OctopusEngine e2 (b2);
+        st.setProperty ("current", 0, nullptr); st.removeProperty ("studio", nullptr);
+        e2.fromTree (st); e2.replacePresets (lib);
+        e2.refreshNow();
+        for (int t = 0; t < 30; ++t) e2.tick();
+        FakeTrack* s1 = nullptr;
+        for (auto& t : gTracks) if (t->ext["nh_octopus_slot"] == o2.guid + " 0") s1 = t.get();
+        String got; if (s1 != nullptr) for (auto& f : s1->fx) if (! f.name.contains ("nh_slot")) got << FxCat::shortName (f.name) << " ";
+        check (e2.current() == 0 && got.trim() == "Doorn Pipeline", "Octopus relancé sur une piste vide : preset 1A chargé depuis la bibliothèque : " + got);
+        for (size_t i = gTracks.size(); i-- > 0;) if (gTracks[i]->ext["nh_octopus_slot"].isNotEmpty()) gTracks.erase (gTracks.begin() + (long) i);
+        tr.fx.clear(); tr.sends.clear(); tr.info.clear();
+        gParent = nullptr;
+    }
+
+    // ---- v1.18.135 : Octopus retiré puis remis sur la même piste : les pistes cachées de l'ancien sont supprimées
+    {
+        gParent = &tr;
+        tr.fx.clear(); tr.rec.clear(); tr.sends.clear(); tr.info.clear();
+        auto oa = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); oa.token = &token; tr.fx.push_back (oa);
+        tr.fx.push_back (makeFx ("VST3: Doorn (NINE HANDS | DSP)"));
+        const size_t before = gTracks.size();
+        {
+            ReaperBridge ba ([&] { return token; });
+            ba.attach (&host);
+            OctopusEngine ea (ba);
+            ea.refreshNow();
+            for (int t = 0; t < 30; ++t) ea.tick();                    // nouvelle instance : presets pré-chargés, chaîne sur sa piste
+        }
+        int aTracks = 0; for (auto& t : gTracks) aTracks += t->ext["nh_octopus_slot"].startsWith (oa.guid) ? 1 : 0;
+        const bool aHasSend = ! tr.sends.empty();
+        // Octopus A retiré de la piste, Octopus B ajouté à sa place
+        tr.fx.clear();
+        auto ob = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); ob.token = &token; tr.fx.push_back (ob);
+        ReaperBridge bb ([&] { return token; });
+        bb.attach (&host);
+        OctopusEngine eb (bb);
+        eb.refreshNow();
+        for (int t = 0; t < 420; ++t) eb.tick();
+        int left = 0, mine = 0;
+        for (auto& t : gTracks) { left += t->ext["nh_octopus_slot"].startsWith (oa.guid) ? 1 : 0; mine += t->ext["nh_octopus_slot"].startsWith (ob.guid) ? 1 : 0; }
+        bool sendsOnlyB = true;
+        for (auto& sd : tr.sends) sendsOnlyB &= sd.dest != nullptr && sd.dest->ext["nh_octopus_slot"].startsWith (ob.guid);
+        check (aTracks >= 1 && aHasSend && left == 0 && mine >= 1 && sendsOnlyB,
+               "Octopus retiré puis remis : pistes cachées de l'ancien supprimées (" + String (aTracks) + " -> " + String (left) + "), envois vers les seules pistes du nouveau");
+        // B retiré à son tour, sans autre Octopus dans le projet : rien ne nettoie (B n'existe plus) ; un Octopus d'une autre
+        // piste le fait, et la piste ressort normalement
+        tr.fx.clear();
+        auto other = std::make_unique<FakeTrack>(); other->name = "Guitare 2";
+        auto oc = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); oc.token = &token; other->fx.push_back (oc);
+        auto* op = other.get(); gTracks.push_back (std::move (other));
+        gParent = op;
+        {
+            ReaperBridge bc ([&] { return token; });
+            bc.attach (&host);
+            OctopusEngine ec (bc);
+            ec.setPreload (false);
+            ec.refreshNow();
+            for (int t = 0; t < 420; ++t) ec.tick();
+        }
+        int leftB = 0; for (auto& t : gTracks) leftB += t->ext["nh_octopus_slot"].startsWith (ob.guid) ? 1 : 0;
+        auto ms = tr.info.find ("B_MAINSEND");
+        check (leftB == 0 && tr.sends.empty() && (ms == tr.info.end() || ms->second > 0.5),
+               "Octopus supprimé : un autre Octopus du projet retire ses pistes cachées, la piste ressort normalement");
+        for (auto& t : gTracks) for (auto& sd : t->sends) juce::ignoreUnused (sd);
+        for (size_t i = gTracks.size(); i-- > 0;) if (gTracks[i].get() == op || gTracks[i]->ext["nh_octopus_slot"].isNotEmpty()) gTracks.erase (gTracks.begin() + (long) i);
+        juce::ignoreUnused (before);
+        tr.fx.clear(); tr.sends.clear(); tr.info.clear();
         gParent = nullptr;
     }
 
