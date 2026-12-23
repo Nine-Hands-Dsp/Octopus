@@ -1,5 +1,10 @@
 # Octopus — changelog
 
+## 1.18.137 (24 déc. 2026)
+- Piste « Octopus MIDI » (contrôleur choisi dans MIDI > MIDI controller) : elle devient la piste enfant de la piste d'Octopus, juste sous elle, dans un dossier replié à sa création (masquée par défaut, il suffit de déplier le dossier pour la voir). Elle reste armée en permanence pour piloter Octopus en direct.
+- Quand la piste d'Octopus est armée, cette piste enregistre aussi les appuis du pédalier (CC du Chocolate, changements de preset) pendant la prise. À la relecture, ils sont renvoyés à Octopus aux mêmes instants : les effets tenus au pied (ex. Noize) et les changements de preset s'entendent comme pendant le jeu. Les appuis se retouchent dans l'éditeur MIDI de REAPER (lignes de CC). Piste d'Octopus non armée : écoute seule, rien n'est enregistré.
+- Presets pré-chargés possibles avec ce dossier : leurs pistes cachées restent après lui (leur son ne passe pas par la piste d'Octopus). La piste MIDI d'une version précédente (cachée, après les presets) est refaite à sa place si elle ne contient rien ; aucun contrôleur choisi : la piste est gardée (désarmée) si elle contient des appuis enregistrés, sinon supprimée et le dossier défait.
+
 ## 1.18.136 (23 déc. 2026)
 - Effet enregistré dans un preset avec sa fenêtre ouverte (ex. Eight Echo) : sa fenêtre ne s'ouvre plus toute seule quand le preset est construit (lancement d'Octopus, presets pré-chargés, rappel). REAPER notait « FLOAT » (fenêtre ouverte) dans l'effet ; il arrive maintenant fenêtre fermée, à la même position.
 - Pistes cachées d'Octopus (presets, Octopus MIDI) ré-affichées à la main (Track Manager) : de nouveau masquées dans les 2 secondes, et la liste des pistes de REAPER est redessinée.

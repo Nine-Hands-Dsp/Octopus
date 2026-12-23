@@ -116,6 +116,7 @@ struct ReaperBridge::Api
     void* (*GetSetTrackSendInfo) (void* track, int category, int idx, const char* parm, void* set) = nullptr;
     bool  (*SetTrackSendInfo_Value) (void* track, int category, int idx, const char* parm, double v) = nullptr;
     void  (*TrackList_AdjustWindows) (bool isMinor) = nullptr;                                     // v1.18.136
+    int   (*CountTrackMediaItems) (void* track) = nullptr;                                          // v1.18.137
     int   (*GetNumMIDIInputs)() = nullptr;                                                       // v1.18.134
     bool  (*GetMIDIInputName) (int dev, char* nameOut, int sz) = nullptr;
 
@@ -220,6 +221,7 @@ void ReaperBridge::resolve()
     getApi (reaper, a.GetSetTrackSendInfo, "GetSetTrackSendInfo");
     getApi (reaper, a.SetTrackSendInfo_Value, "SetTrackSendInfo_Value");
     getApi (reaper, a.TrackList_AdjustWindows, "TrackList_AdjustWindows");
+    getApi (reaper, a.CountTrackMediaItems, "CountTrackMediaItems");
     getApi (reaper, a.GetNumMIDIInputs, "GetNumMIDIInputs");
     getApi (reaper, a.GetMIDIInputName, "GetMIDIInputName");
 }
@@ -1056,7 +1058,13 @@ void* ReaperBridge::insertOwnTrack()
     if (before != nullptr)
     {
         const double d = api->GetMediaTrackInfo_Value (before, "I_FOLDERDEPTH");
-        if (d < -0.5) { api->SetMediaTrackInfo_Value (before, "I_FOLDERDEPTH", 0.0); api->SetMediaTrackInfo_Value (tr, "I_FOLDERDEPTH", d); }
+        // v1.18.137 : la piste MIDI enfant ferme le dossier de la piste d'Octopus : elle garde cette fermeture (sinon les
+        // presets entreraient dans le dossier et leur son irait à la piste d'Octopus)
+        const bool midiChild = before != home && trackExt (before, "nh_octopus_midi") == selfGuid
+                               && api->GetMediaTrackInfo_Value (home, "I_FOLDERDEPTH") > 0.5
+                               && (int) api->GetMediaTrackInfo_Value (before, "IP_TRACKNUMBER") == (int) api->GetMediaTrackInfo_Value (home, "IP_TRACKNUMBER") + 1;
+        const double keep = midiChild ? -1.0 : 0.0;
+        if (d < keep - 0.5) { api->SetMediaTrackInfo_Value (before, "I_FOLDERDEPTH", keep); api->SetMediaTrackInfo_Value (tr, "I_FOLDERDEPTH", d - keep); }
     }
     return tr;
 }
@@ -1189,6 +1197,12 @@ juce::String ReaperBridge::midiTrack (const juce::String& device)
     {
         if (tr != nullptr)
         {
+            // v1.18.137 : mouvements du pédalier enregistrés dessus -> la piste reste (désarmée, sans entrée) pour les rejouer
+            if (api->CountTrackMediaItems != nullptr && api->CountTrackMediaItems (tr) > 0)
+            {
+                if (api->GetMediaTrackInfo_Value (tr, "I_RECARM") > 0.5) api->SetMediaTrackInfo_Value (tr, "I_RECARM", 0.0);
+                return {};
+            }
             if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (1);
             deleteOwnTrack (tr);
             midiCache = nullptr;
@@ -1212,13 +1226,36 @@ juce::String ReaperBridge::midiTrack (const juce::String& device)
         if (std::abs (api->GetMediaTrackInfo_Value (t, prm) - v) > 1e-9) { api->SetMediaTrackInfo_Value (t, prm, v); changedSomething = true; }
     };
     if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (1);
+    // v1.18.137 : la piste est l'enfant de la piste d'Octopus (dossier replié à sa création), juste sous elle. Piste d'une
+    // version précédente (cachée, après les presets) sans objet : refaite à sa place.
+    const int homeIdx = (int) api->GetMediaTrackInfo_Value (home, "IP_TRACKNUMBER") - 1;
+    if (tr != nullptr && (int) api->GetMediaTrackInfo_Value (tr, "IP_TRACKNUMBER") - 1 != homeIdx + 1
+        && (api->CountTrackMediaItems == nullptr || api->CountTrackMediaItems (tr) == 0))
+    {
+        deleteOwnTrack (tr);
+        midiCache = tr = nullptr;
+        changedSomething = true;
+    }
     if (tr == nullptr)
     {
-        tr = insertOwnTrack();
+        const double h = api->GetMediaTrackInfo_Value (home, "I_FOLDERDEPTH");
+        if (api->InsertTrackInProject != nullptr) api->InsertTrackInProject (project, homeIdx + 1, 0);
+        else api->InsertTrackAtIndex (homeIdx + 1, false);
+        tr = api->GetTrack (project, homeIdx + 1);
+        if (tr == home) tr = nullptr;
         if (tr != nullptr)
         {
             setTrackName (tr, "Octopus MIDI");
             setTrackExt (tr, "nh_octopus_midi", selfGuid);
+            if (h > 0.5) api->SetMediaTrackInfo_Value (tr, "I_FOLDERDEPTH", 0.0);   // piste d'Octopus déjà dossier : 1er enfant
+            else
+            {
+                api->SetMediaTrackInfo_Value (home, "I_FOLDERDEPTH", 1.0);
+                api->SetMediaTrackInfo_Value (tr, "I_FOLDERDEPTH", h - 1.0);           // ferme ce dossier (+ ceux que fermait la piste)
+                api->SetMediaTrackInfo_Value (home, "I_FOLDERCOMPACT", 2.0);         // replié : piste MIDI masquée par défaut
+            }
+            api->SetMediaTrackInfo_Value (tr, "B_SHOWINTCP", 1.0);
+            api->SetMediaTrackInfo_Value (tr, "B_SHOWINMIXER", 0.0);
             midiCache = tr;
             changedSomething = true;
         }
@@ -1227,11 +1264,12 @@ juce::String ReaperBridge::midiTrack (const juce::String& device)
     if (tr == nullptr) warn = "Could not create Octopus's MIDI track";
     else
     {
-        setV (tr, "B_SHOWINTCP", 0.0);
-        setV (tr, "B_SHOWINMIXER", 0.0);
         setV (tr, "B_MAINSEND", 0.0);
         setV (tr, "I_RECINPUT", 4096.0 + dev * 32.0);                          // MIDI, cet appareil, tous les canaux
-        setV (tr, "I_RECMODE", 2.0);                                           // aucun enregistrement (écoute seule)
+        // v1.18.137 : piste guitare (celle d'Octopus) armée -> les appuis du pédalier sont enregistrés avec la prise et
+        // rejoués à la relecture (effets tenus au pied, changements de preset) ; sinon écoute seule, rien n'est enregistré
+        const bool homeArmed = api->GetMediaTrackInfo_Value (home, "I_RECARM") > 0.5;
+        setV (tr, "I_RECMODE", homeArmed ? 0.0 : 2.0);
         setV (tr, "I_RECMON", 1.0);
         setV (tr, "I_RECARM", 1.0);
         int si = -1;
@@ -1267,11 +1305,22 @@ juce::String ReaperBridge::midiTrack (const juce::String& device)
     return warn;
 }
 
+
+// v1.18.137 : piste d'Octopus en dossier qui ne contient que sa piste MIDI (créée par Octopus) : les presets pré-chargés
+// restent possibles, leurs pistes viennent après ce dossier
+bool ReaperBridge::midiFolderOnly()
+{
+    if (home == nullptr || api->GetMediaTrackInfo_Value (home, "I_FOLDERDEPTH") < 0.5) return false;
+    auto* nx = api->GetTrack (project, (int) api->GetMediaTrackInfo_Value (home, "IP_TRACKNUMBER"));
+    return nx != nullptr && trackExt (nx, "nh_octopus_midi") == selfGuid && api->GetMediaTrackInfo_Value (nx, "I_FOLDERDEPTH") < -0.5;
+}
+
 bool ReaperBridge::slotBuild (int k, const juce::String& label, const juce::StringArray& entries, int selfPos, juce::String& error)
 {
     juce::ignoreUnused (label);
     if (! slotsAvailable() || home == nullptr) { error = "Pre-loaded presets need REAPER 6.37 or newer (track FX)"; return false; }
-    if (api->GetMediaTrackInfo_Value (home, "I_FOLDERDEPTH") > 0.5) { error = "Pre-loaded presets : Octopus's track must not be a folder"; return false; }
+    if (api->GetMediaTrackInfo_Value (home, "I_FOLDERDEPTH") > 0.5 && ! midiFolderOnly())
+    { error = "Pre-loaded presets : Octopus's track must not be a folder"; return false; }
     if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (1);
     undoTouchedTracks = true;
     // ancienne piste de cet emplacement : retirée (avec son envoi), la fin de dossier éventuelle revient à la piste d'avant
