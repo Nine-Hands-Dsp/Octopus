@@ -70,7 +70,7 @@ static String fxChunk (const FakeFx& f)
       << "  " << juce::Base64::toBase64 (f.state + "|" + p) << "\n"
       << ">\n";
     if (f.renamed.isNotEmpty()) e << "RENAME \"" << f.renamed << "\"\n";
-    e << "FLOATPOS 0 0 0 0\nFXID " << f.guid << "\nWAK 0 0\n";
+    e << (f.open ? "FLOAT 2851 199 338 525" : "FLOATPOS 0 0 0 0") << "\nFXID " << f.guid << "\nWAK 0 0\n";   // comme REAPER : FLOAT = fenêtre ouverte
     return e;
 }
 
@@ -114,6 +114,7 @@ static FakeFx parseFx (const String& e)
     f.enabled = ! ChainChunk::bypassed (e);
     f.offline = ChainChunk::offline (e);
     juce::StringArray l; l.addLines (e);
+    for (auto& raw : l) if (raw.trim().startsWith ("FLOAT ")) f.open = true;     // REAPER ouvre la fenêtre
     bool inBlock = false;
     for (auto& raw : l)
     {
@@ -1144,6 +1145,7 @@ int main()
         auto o1 = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); o1.token = &token; tr.fx.push_back (o1);
         tr.fx.push_back (makeFx ("VST3: Doorn (NINE HANDS | DSP)"));
         tr.fx.push_back (makeFx ("VST3: Pipeline (NINE HANDS | DSP)"));
+        tr.fx.back().open = true;                                       // fenêtre ouverte au moment d'enregistrer
         juce::ValueTree lib, st;
         {
             ReaperBridge b1 ([&] { return token; });
@@ -1166,6 +1168,8 @@ int main()
         for (auto& t : gTracks) if (t->ext["nh_octopus_slot"] == o2.guid + " 0") s1 = t.get();
         String got; if (s1 != nullptr) for (auto& f : s1->fx) if (! f.name.contains ("nh_slot")) got << FxCat::shortName (f.name) << " ";
         check (e2.current() == 0 && got.trim() == "Doorn Pipeline", "Octopus relancé sur une piste vide : preset 1A chargé depuis la bibliothèque : " + got);
+        bool anyOpen = false; if (s1 != nullptr) for (auto& f : s1->fx) anyOpen |= f.open;
+        check (s1 != nullptr && ! anyOpen, "effet enregistré fenêtre ouverte : le preset se construit fenêtre fermée");
         for (size_t i = gTracks.size(); i-- > 0;) if (gTracks[i]->ext["nh_octopus_slot"].isNotEmpty()) gTracks.erase (gTracks.begin() + (long) i);
         tr.fx.clear(); tr.sends.clear(); tr.info.clear();
         gParent = nullptr;

@@ -1,5 +1,9 @@
 # Octopus — changelog
 
+## 1.18.136 (23 déc. 2026)
+- Effet enregistré dans un preset avec sa fenêtre ouverte (ex. Eight Echo) : sa fenêtre ne s'ouvre plus toute seule quand le preset est construit (lancement d'Octopus, presets pré-chargés, rappel). REAPER notait « FLOAT » (fenêtre ouverte) dans l'effet ; il arrive maintenant fenêtre fermée, à la même position.
+- Pistes cachées d'Octopus (presets, Octopus MIDI) ré-affichées à la main (Track Manager) : de nouveau masquées dans les 2 secondes, et la liste des pistes de REAPER est redessinée.
+
 ## 1.18.135 (23 déc. 2026)
 - Octopus relancé sur une piste sans effet avec un preset en cours (ex. 1A) : ce preset est chargé depuis la bibliothèque. Avant, la chaîne vide de la piste était rangée sur la piste cachée du preset et passait pour lui : le preset restait vide, même rappelé depuis BANKS. Nouvelle instance sur une piste vide : le premier preset de la bank est chargé.
 - Octopus retiré d'une piste (ou supprimé avec elle) : ses pistes cachées (presets pré-chargés, piste MIDI) sont supprimées par tout autre Octopus du projet, y compris celui remis sur la même piste ; les envois vers elles disparaissent et la piste ressort normalement. Avant, elles restaient et l'ancien preset continuait de jouer en plus du nouveau.

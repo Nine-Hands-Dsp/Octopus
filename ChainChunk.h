@@ -91,6 +91,17 @@ namespace ChainChunk
         return false;
     }
 
+    // v1.18.135 : « FLOAT x y w h » = fenêtre de l'effet ouverte quand le preset a été enregistré ; REAPER la rouvrait à
+    // chaque construction du preset (ex. Eight Echo au lancement d'Octopus). L'effet arrive fenêtre fermée (FLOATPOS,
+    // même position).
+    inline juce::String closedWindow (const juce::String& entry)
+    {
+        if (! entry.contains ("\nFLOAT ")) return entry;
+        auto l = lines (entry);
+        for (auto& x : l) if (x.trimStart().startsWith ("FLOAT ")) x = "FLOATPOS " + x.trimStart().substring (6);
+        return l.joinIntoString ("\n");
+    }
+
     // Ajoute une chaîne <FXCHAIN> contenant ces effets à l'état d'une piste qui n'en a pas (piste temporaire neuve).
     inline juce::String withChain (const juce::String& trackChunk, const juce::StringArray& entries)
     {
@@ -99,7 +110,7 @@ namespace ChainChunk
         int last = l.size() - 1;                         // ">" final du bloc <TRACK
         while (last > 0 && ! closes (l[last].trim())) --last;
         juce::String block = "<FXCHAIN\nSHOW 0\nLASTSEL 0\nDOCKED 0\n";
-        for (auto& e : entries) block << e.trimEnd() << "\n";
+        for (auto& e : entries) block << closedWindow (e).trimEnd() << "\n";
         block << ">";
         l.insert (last, block);
         return l.joinIntoString ("\n") + "\n";
