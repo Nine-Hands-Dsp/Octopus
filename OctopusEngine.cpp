@@ -59,7 +59,7 @@ void OctopusEngine::tick()
     if (fillIdx >= 0 && juce::Time::getMillisecondCounterHiRes() >= fillAt) { const int f = fillIdx; fillIdx = -1; fillStates (f); }
     preloadTick();                                                             // v1.18.118
     if (tickCount % 8 == 3) host.tidyWindowTitles();                          // v1.18.127 : titres des fenêtres d'effets
-    if (tickCount % 60 == 17) syncMidiTrack (false);                          // v1.18.134 : piste MIDI cachée (~toutes les 2 s)
+    if (tickCount % 10 == 7) syncMidiTrack (false);                           // v1.18.134 / 137 : pistes MIDI et Print (~3 fois par seconde)
     if (tickCount > 240 && tickCount % 90 == 47) host.cleanOrphans();          // v1.18.135 : pistes d'un Octopus retiré (~3 s)
     if (! msg.isEmpty() && juce::Time::getMillisecondCounterHiRes() >= msgUntil) { msg = {}; ++gen; }
 }
@@ -68,7 +68,10 @@ void OctopusEngine::tick()
 void OctopusEngine::syncMidiTrack (bool announce)
 {
     if (! host.ready()) return;
-    const auto dev = OctoSettings::text ("midiInput");
+    // réglages communs relus toutes les ~2 s (ou tout de suite après un choix au menu) ; l'armement de la piste guitare
+    // est suivi ~3 fois par seconde pour que les pistes MIDI et Print soient prêtes quand on lance l'enregistrement
+    if (announce || settingsAge-- <= 0) { settingsAge = 6; midiDev = OctoSettings::text ("midiInput"); }
+    const auto dev = midiDev;
     const auto w = host.midiTrack (dev);
     if (w != midiWarn || announce)
     {

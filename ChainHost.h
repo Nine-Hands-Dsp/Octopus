@@ -118,6 +118,8 @@ public:
     // v1.18.134 : piste cachée qui reçoit le contrôleur MIDI choisi (pédalier) et l'envoie à la piste d'Octopus.
     // device vide : la piste est supprimée. Renvoie un avertissement à afficher, vide si tout va bien.
     virtual juce::StringArray midiInputs() { return {}; }
+    // v1.18.137 : piste enfant de la piste d'Octopus (dossier replié) ; elle enregistre les appuis du pédalier quand la
+    // piste d'Octopus est armée, et les rejoue à la relecture
     virtual juce::String midiTrack (const juce::String& /*device*/) { return {}; }
     virtual void cleanOrphans() {}                                          // v1.18.135 : pistes cachées d'un Octopus disparu
 
