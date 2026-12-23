@@ -1,4 +1,5 @@
 #pragma once
+#include <set>
 #include <functional>
 #include "ChainHost.h"
 
@@ -72,6 +73,7 @@ public:
     void slotSyncMix() override;
     juce::StringArray midiInputs() override;
     juce::String midiTrack (const juce::String& device) override;
+    void cleanOrphans() override;
 
 private:
     struct Api;                               // pointeurs vers les fonctions de l'API de REAPER
@@ -115,6 +117,8 @@ private:
     void deleteOwnTrack (void* tr);
     void* midiCache = nullptr;
     void* midiTrackPtr();
+    juce::String ownerOf (void* tr);                    // v1.18.135 : Octopus propriétaire d'une piste cachée
+    std::set<juce::String> orphanSeen;
     void* slotTrack (int k);
     int  markerIndex (void* tr);
     int  sendIndex (void* dest);

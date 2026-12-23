@@ -1,4 +1,5 @@
 #include "ReaperBridge.h"
+#include <set>
 #include "Routing.h"
 #include "ChainChunk.h"
 #include "WindowMinSize.h"
@@ -1064,6 +1065,88 @@ void ReaperBridge::deleteOwnTrack (void* tr)
     const int oi = (int) api->GetMediaTrackInfo_Value (tr, "IP_TRACKNUMBER") - 1;
     if (d < -0.5 && oi > 0) if (auto* prev = api->GetTrack (project, oi - 1)) api->SetMediaTrackInfo_Value (prev, "I_FOLDERDEPTH", api->GetMediaTrackInfo_Value (prev, "I_FOLDERDEPTH") + d);
     api->DeleteTrack (tr);
+}
+
+// ------------------------------------------------------------------ v1.18.135 : pistes cachées orphelines
+// Octopus retiré d'une piste (ou supprimé avec sa piste) : ses pistes cachées restaient, et la piste gardait ses envois
+// vers elles (l'ancien preset continuait de jouer, en plus de celui d'un nouvel Octopus). Le propriétaire d'une piste
+// cachée est l'identifiant (GUID) de l'effet Octopus qui l'a créée : s'il n'existe plus dans le projet, la piste est
+// supprimée. Une piste n'est supprimée qu'après deux contrôles de suite (les effets d'un projet en cours d'ouverture
+// n'existent pas tous encore).
+juce::String ReaperBridge::ownerOf (void* tr)
+{
+    if (tr == nullptr) return {};
+    const auto slot = trackExt (tr, "nh_octopus_slot");
+    if (slot.isNotEmpty()) return slot.upToFirstOccurrenceOf (" ", false, false);
+    const auto midi = trackExt (tr, "nh_octopus_midi");
+    if (midi.isNotEmpty()) return midi;
+    char buf[256] = {};
+    if (! api->GetSetMediaTrackInfo_String (tr, "P_NAME", buf, false)) return {};
+    const auto nm = utf8 (buf);                                         // pistes d'avant la 1.18.134
+    if (nm.startsWith ("Octopus preset ") && nm.endsWith ("}") && nm.contains (" {")) return nm.fromLastOccurrenceOf (" ", false, false);
+    return {};
+}
+
+void ReaperBridge::cleanOrphans()
+{
+    if (! ready() || home == nullptr || selfGuid.isEmpty() || ! api->presets() || api->GetSetMediaTrackInfo_String == nullptr
+        || api->GetTrackNumSends == nullptr || api->GetSetTrackSendInfo == nullptr || api->RemoveTrackSend == nullptr) return;
+    const int n = api->CountTracks (project);
+    juce::StringArray owners;
+    juce::Array<void*> hidden;
+    for (int t = 0; t < n; ++t)
+        if (auto* tr = api->GetTrack (project, t))
+        {
+            const auto o = ownerOf (tr);
+            if (o.isNotEmpty() && o != selfGuid) { hidden.add (tr); owners.add (o); }
+        }
+    if (hidden.isEmpty()) { orphanSeen.clear(); return; }
+    // tous les effets du projet (chaînes et effets d'entrée) : identifiants des Octopus vivants
+    std::set<juce::String> alive;
+    for (int t = 0; t < n; ++t)
+        if (auto* tr = api->GetTrack (project, t))
+        {
+            for (int i = 0, c = api->TrackFX_GetCount (tr); i < c; ++i) alive.insert (guidOf (tr, i));
+            if (api->TrackFX_GetRecCount != nullptr)
+                for (int i = 0, c = api->TrackFX_GetRecCount (tr); i < c; ++i) alive.insert (guidOf (tr, i | 0x1000000));
+        }
+    std::set<juce::String> now;
+    juce::Array<void*> drop;
+    for (int i = 0; i < hidden.size(); ++i)
+        if (alive.count (owners[i]) == 0)
+        {
+            now.insert (owners[i]);
+            if (orphanSeen.count (owners[i]) != 0) drop.add (hidden[i]);
+        }
+    orphanSeen = now;
+    if (drop.isEmpty()) return;
+    if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (1);
+    for (auto* tr : drop)
+    {
+        // pistes qui lui envoyaient le son (piste de l'ancien Octopus) : envoi retiré ; plus aucun envoi vers une piste
+        // de preset -> la piste ressort normalement
+        juce::Array<void*> sources;
+        for (int i = api->GetTrackNumSends (tr, -1); --i >= 0;)
+        {
+            if (auto* src = api->GetSetTrackSendInfo (tr, -1, i, "P_SRCTRACK", nullptr)) sources.addIfNotAlreadyThere (src);
+            api->RemoveTrackSend (tr, -1, i);
+        }
+        const bool isSlot = trackExt (tr, "nh_octopus_midi").isEmpty();
+        deleteOwnTrack (tr);
+        if (isSlot)
+            for (auto* src : sources)
+            {
+                bool feedsSlot = false;
+                for (int i = 0, c = api->GetTrackNumSends (src, 0); i < c && ! feedsSlot; ++i)
+                    if (auto* d = api->GetSetTrackSendInfo (src, 0, i, "P_DESTTRACK", nullptr))
+                        feedsSlot = trackExt (d, "nh_octopus_slot").isNotEmpty() || ownerOf (d).isNotEmpty();
+                if (! feedsSlot && (src != home || slotWanted < 0)) api->SetMediaTrackInfo_Value (src, "B_MAINSEND", 1.0);
+            }
+    }
+    for (auto& c : slotCache) c = nullptr;
+    midiCache = nullptr;
+    if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (-1);
+    ready();
 }
 
 // ------------------------------------------------------------------ v1.18.134 : piste de contrôle MIDI cachée
