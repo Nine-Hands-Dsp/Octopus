@@ -115,6 +115,7 @@ struct ReaperBridge::Api
     int   (*GetTrackNumSends) (void* track, int category) = nullptr;
     void* (*GetSetTrackSendInfo) (void* track, int category, int idx, const char* parm, void* set) = nullptr;
     bool  (*SetTrackSendInfo_Value) (void* track, int category, int idx, const char* parm, double v) = nullptr;
+    void  (*TrackList_AdjustWindows) (bool isMinor) = nullptr;                                     // v1.18.136
     int   (*GetNumMIDIInputs)() = nullptr;                                                       // v1.18.134
     bool  (*GetMIDIInputName) (int dev, char* nameOut, int sz) = nullptr;
 
@@ -218,6 +219,7 @@ void ReaperBridge::resolve()
     getApi (reaper, a.GetTrackNumSends, "GetTrackNumSends");
     getApi (reaper, a.GetSetTrackSendInfo, "GetSetTrackSendInfo");
     getApi (reaper, a.SetTrackSendInfo_Value, "SetTrackSendInfo_Value");
+    getApi (reaper, a.TrackList_AdjustWindows, "TrackList_AdjustWindows");
     getApi (reaper, a.GetNumMIDIInputs, "GetNumMIDIInputs");
     getApi (reaper, a.GetMIDIInputName, "GetMIDIInputName");
 }
@@ -1258,6 +1260,9 @@ juce::String ReaperBridge::midiTrack (const juce::String& device)
             warn = "Octopus's track already listens to " + device + " : set its input back to your guitar";
     }
     if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (-1);
+    // v1.18.136 : piste re-masquée (affichée à la main par le Track Manager...) : REAPER ne redessine la liste des pistes
+    // qu'à la demande
+    if (changedSomething && api->TrackList_AdjustWindows != nullptr) api->TrackList_AdjustWindows (false);
     if (changedSomething) ready();
     return warn;
 }
@@ -1383,10 +1388,15 @@ void ReaperBridge::slotSyncMix()
     static const char* const prm[] = { "D_VOL", "D_PAN", "D_WIDTH", "B_MUTE", "I_PANMODE", "D_DUALPANL", "D_DUALPANR" };
     double v[7];
     for (int i = 0; i < 7; ++i) v[i] = api->GetMediaTrackInfo_Value (home, prm[i]);
+    bool shown = false;
     for (int k = 0; k < 8; ++k)
         if (auto* tr = slotTrack (k))
         {
             for (int i = 0; i < 7; ++i)
                 if (std::abs (api->GetMediaTrackInfo_Value (tr, prm[i]) - v[i]) > 1e-9) api->SetMediaTrackInfo_Value (tr, prm[i], v[i]);
+            // v1.18.136 : piste de preset ré-affichée (Track Manager...) : de nouveau cachée
+            for (auto* vis : { "B_SHOWINTCP", "B_SHOWINMIXER" })
+                if (api->GetMediaTrackInfo_Value (tr, vis) > 0.5) { api->SetMediaTrackInfo_Value (tr, vis, 0.0); shown = true; }
         }
+    if (shown && api->TrackList_AdjustWindows != nullptr) api->TrackList_AdjustWindows (false);
 }
