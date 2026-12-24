@@ -1,5 +1,16 @@
 # Octopus — changelog
 
+## 1.18.141 (25 déc. 2026)
+- Panneau des réglages d'un effet (curseurs) refait et trié.
+- Retiré du panneau : les 2 080 « MIDI CC » que le format VST3 ajoute à chaque plugin (260 pages derrière le bouton MIDI), « Program » (la liste de presets, déjà dans PRESETS), « Delta » de REAPER (montré seulement s'il est resté allumé), les étalonnages internes, les réglages d'affichage, et ceux qui n'ont aucun effet dans l'état actuel (baffles de Darkbass éteints, bandes inutilisées de QMix, réglages absents d'une capture d'Ampire...) : ils apparaissent dès qu'ils servent.
+- Chaque réglage a un nom clair et une ligne qui dit ce qu'il fait ; les deux bouts de la course sont écrits sous le potard.
+- Chaque bypass dit lequel il est : Bypass · pedal footswitch, Bypass · plug-in (VST3), Bypass · REAPER (et preamp / fuzz footswitch sur Peachy, front-panel switch sur Grinder). Tous se lisent pareil (Active à gauche, Bypassed à droite), rangés à la fin avec Wet · REAPER ; celui dont Octopus se sert est signalé.
+- Interrupteurs et sélecteurs : une case par position, avec son nom dedans, et pas un cran de plus. Une position éteinte (Off, Bypassed) est grise, une position active prend la couleur de l'effet. Bypass de REAPER, vrai / faux et réglages en nombres entiers de certains plugins : avant, un curseur continu. Listes de plus de 64 choix : chaque choix peut maintenant être atteint.
+- Potards : pas logiques dans l'unité affichée : 1 %, 0.1 sur 0 - 10, 0.5 dB, 1 demi-ton ; 1, 5 puis 50 ms ou Hz quand la valeur grandit. Boutons - et + de chaque côté pour avancer d'un pas (maintenus : les pas s'enchaînent). Réglages autour d'un centre : la barre part du zéro.
+- Boutons à appuyer (Tap, Twist, Learn, Reset...) : actifs tant qu'on appuie, relâchés au lever du doigt.
+- Un clic sur le nom ou la valeur ne change plus le réglage : seule la commande réagit.
+- Valeurs plus lisibles : unités toujours écrites, 60 % au lieu de 0.6000000, unités en double et décimales inutiles retirées. Bouton MIDI grisé quand le plugin n'a aucun réglage MIDI.
+
 ## 1.18.140 (24 déc. 2026)
 - Nouvelle tuile de Noize : le N de son logo, coupé en tranches décalées (à la place de l'onde en morceaux) ; quatre tranches en grand, trois en petit (listes, fenêtre réduite) pour rester lisible. Même couleur (famille Pitch).
 

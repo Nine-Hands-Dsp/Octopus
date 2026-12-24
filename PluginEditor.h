@@ -25,6 +25,8 @@ public:
     void screenPick (int visibleIndex);
     void screenFavourite (int visibleIndex);   // étoile des favoris d'une ligne du navigateur
     void screenParamsMidi();
+    juce::String screenParamName (int cell);
+    double screenParam (int op, int cell, float at = 0.0f);       // tests du panneau des réglages : page, appui, pas, relâchement
     bool testBlockClicks (int slot, const juce::Array<double>& downUpMs, double waitMs);
     void screenHover (juce::Point<float> screenUnits);
     int screenScrollbarDrag (float fromY, float toY, bool release);   // tests : glisser la barre de défilement (renvoie la 1re ligne visible)

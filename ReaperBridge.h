@@ -49,6 +49,8 @@ public:
     double getParam (int index, int p) override;
     void setParam (int index, int p, double v) override;
     int paramSteps (int index, int p) override;
+    juce::String paramTextAt (int index, int p, double v) override;
+    juce::String paramIdent (int index, int p) override;
     bool getParamReal (int index, int p, double& v) override;
     bool setParamReal (int index, int p, double v) override;
     bool capture (juce::StringArray& entries, int& selfPos, juce::String& error) override;

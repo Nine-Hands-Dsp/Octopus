@@ -97,6 +97,8 @@ struct ReaperBridge::Api
     void* (*GetTrack) (void* proj, int idx) = nullptr;
     int   (*CountTracks) (void* proj) = nullptr;
     bool  (*TrackFX_GetParameterStepSizes) (void* track, int fx, int param, double* step, double* small, double* large, bool* isToggle) = nullptr;
+    bool  (*TrackFX_FormatParamValueNormalized) (void* track, int fx, int param, double value, char* buf, int sz) = nullptr;
+    bool  (*TrackFX_GetParamIdent) (void* track, int fx, int param, char* buf, int sz) = nullptr;
     double (*TrackFX_GetParamEx) (void* track, int fx, int param, double* minv, double* maxv, double* midv) = nullptr;
     int   (*TrackFX_GetPresetIndex) (void* track, int fx, int* numberOfPresetsOut) = nullptr;
     bool  (*TrackFX_GetPreset) (void* track, int fx, char* buf, int sz) = nullptr;
@@ -223,6 +225,8 @@ void ReaperBridge::resolve()
     getApi (reaper, a.GetTrack, "GetTrack");
     getApi (reaper, a.CountTracks, "CountTracks");
     getApi (reaper, a.TrackFX_GetParameterStepSizes, "TrackFX_GetParameterStepSizes");
+    getApi (reaper, a.TrackFX_FormatParamValueNormalized, "TrackFX_FormatParamValueNormalized");
+    getApi (reaper, a.TrackFX_GetParamIdent, "TrackFX_GetParamIdent");
     getApi (reaper, a.TrackFX_GetParamEx, "TrackFX_GetParamEx");
     getApi (reaper, a.TrackFX_GetPresetIndex, "TrackFX_GetPresetIndex");
     getApi (reaper, a.TrackFX_GetPreset, "TrackFX_GetPreset");
@@ -584,8 +588,24 @@ int ReaperBridge::paramSteps (int i, int p)
     double mn = 0.0, mx = 1.0, md = 0.0;
     if (api->TrackFX_GetParamEx != nullptr) api->TrackFX_GetParamEx (track, i | chainFlag, p, &mn, &mx, &md);
     const double n = (mx - mn) / step;
-    if (! (n >= 1.0) || n > 64.0) return 0;                  // trop de crans : traité comme continu
+    if (! (n >= 1.0) || n > 2048.0) return 0;                // trop de crans : traité comme continu
     return (int) std::lround (n) + 1;
+}
+
+juce::String ReaperBridge::paramTextAt (int i, int p, double v)
+{
+    char buf[256] = {};
+    if (validIndex (i) && api->TrackFX_FormatParamValueNormalized != nullptr
+        && api->TrackFX_FormatParamValueNormalized (track, i | chainFlag, p, juce::jlimit (0.0, 1.0, v), buf, (int) sizeof (buf)))
+        return utf8 (buf);
+    return {};
+}
+
+juce::String ReaperBridge::paramIdent (int i, int p)
+{
+    char buf[256] = {};
+    if (validIndex (i) && api->TrackFX_GetParamIdent != nullptr) api->TrackFX_GetParamIdent (track, i | chainFlag, p, buf, (int) sizeof (buf));
+    return utf8 (buf);
 }
 
 // ------------------------------------------------------------------ presets (état complet de la chaîne)

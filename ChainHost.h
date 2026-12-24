@@ -88,6 +88,10 @@ public:
     virtual double getParam (int index, int p) = 0;
     virtual void setParam (int index, int p, double v) = 0;
     virtual int paramSteps (int index, int p) = 0;      // 0 = continu, 2 = interrupteur, n = n positions (modes...)
+    // v1.18.141 : texte du paramètre pour une valeur quelconque, sans le régler ; identifiant REAPER (":bypass", ":wet", ":delta"
+    // pour les siens, numéro du plugin pour les autres). Vides : non disponibles.
+    virtual juce::String paramTextAt (int, int, double) { return {}; }
+    virtual juce::String paramIdent (int, int) { return {}; }
     // v1.18.103 : valeur réelle du paramètre (curseurs JS : dB, pan...), sans passer par la valeur normalisée ; false si indisponible
     virtual bool getParamReal (int, int, double&) { return false; }
     virtual bool setParamReal (int, int, double) { return false; }
@@ -217,9 +221,14 @@ public:
         if (isChroma (i)) return p == 0 ? 2 : (p == 1 ? 3 : 21);
         return p == 6 ? 4 : (p == 7 || p == 9 || p == 11 || p == 13 ? 2 : (p == 10 ? 17 : 0));
     }
-    juce::String paramText (int i, int p) override
+    juce::String paramText (int i, int p) override { return paramTextAt (i, p, getParam (i, p)); }
+    juce::String paramIdent (int i, int p) override
     {
-        const double v = getParam (i, p);
+        if (isChroma (i)) return juce::String (p) + ":0";
+        return juce::String (p) + (p == 13 ? ":bypass" : (p == 14 ? ":wet" : (p == 15 ? ":delta" : ":" + juce::String (1000 + p))));
+    }
+    juce::String paramTextAt (int i, int p, double v) override
+    {
         const int st = paramSteps (i, p);
         if (st >= 2)
         {

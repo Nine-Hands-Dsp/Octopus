@@ -33,7 +33,7 @@ OctopusProcessor::OctopusProcessor (bool demoChain)
 
    #if OCTOPUS_DEMO_ONLY
     juce::ignoreUnused (demoChain);
-    host = std::make_unique<DemoChainHost>();
+    host = testHost != nullptr ? testHost() : std::make_unique<DemoChainHost>();
    #else
     if (demoChain) host = std::make_unique<DemoChainHost>();
     else

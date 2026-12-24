@@ -5,6 +5,8 @@
 #include "../../FxCategory.h"
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "TableHost.h"
+#include <set>
 using namespace juce;
 
 // Captures de l'interface + tests du moteur (presets, rappel différentiel, état) sur une chaîne simulée.
@@ -20,10 +22,94 @@ static String chainText (OctopusEngine& e)
 static int failures = 0;
 static void check (bool ok, const String& what) { std::printf ("%s %s\n", ok ? "  OK  " : "  FAIL", what.toRawUTF8()); if (! ok) ++failures; }
 
+// Panneau des réglages sur les paramètres relevés dans REAPER : OctopusRender <sortie> <relevé.txt> [plugin...]
+static int paramShots (const String& out, const File& table, StringArray want)
+{
+    TableHost* th = nullptr;
+    OctopusProcessor::testHost = [&] { auto h = std::make_unique<TableHost> (table); th = h.get(); return h; };
+    OctopusProcessor proc;
+    auto& e = proc.getEngine();
+    std::unique_ptr<AudioProcessorEditor> edp (proc.createEditor());
+    auto* ed = static_cast<OctopusEditor*> (edp.get());
+    // clics sur les commandes
+    const auto open = [&] (const String& plug, int page) { th->only ("VST3: " + plug + " (Nine Hands DSP)"); e.refreshNow(); ed->showScreen (2, 1); return (int) ed->screenParam (0, page); };
+    const auto val = [&] (const String& pn) { auto* v = th->of (1); for (auto& p : *v) if (p.name == pn) return th->getParam (1, (int) (&p - v->data())); return -1.0; };
+    if (want.isEmpty())
+    {
+        open ("Noize", 0);
+        check (ed->screenParam (5, 0) == 0.5, "clic sur le nom : le potard ne bouge pas");
+        check (std::abs (ed->screenParam (3, 0) - 0.51) < 1.0e-6 && std::abs (ed->screenParam (2, 0) - 0.50) < 1.0e-6, "+ puis - : 1 % à la fois");
+        bool round = true;
+        ed->screenParam (1, 0, 0.0f);
+        for (int k = 0; k <= 300; ++k) { const double v = ed->screenParam (6, 0, (float) k / 300.0f) * 100.0; round = round && std::abs (v - std::round (v)) < 1.0e-4; }
+        ed->screenParam (4, 0);
+        check (round && val ("Panic") == 1.0, "potard tiré d'un bout à l'autre : seulement des valeurs entières en %");
+        ed->screenParam (1, 4, 0.5f); ed->screenParam (4, 4); ed->screenParam (3, 4); ed->screenParam (4, 4);
+        check (std::abs (val ("Input") * 48.0 - 24.0 - 0.5) < 1.0e-4, "Input : 0 dB au centre, puis 0.5 dB par pas");
+        ed->screenParam (0, 1);
+        check (ed->screenParam (1, 0, 0.75f) == 1.0 && ed->screenParam (4, 0) == 1.0 && ed->screenParam (1, 0, 0.2f) == 0.0, "Hold / Latch : deux positions");
+        ed->screenParam (4, 0);
+        std::set<int> seen;
+        ed->screenParam (1, 5, 0.0f);
+        for (int k = 0; k <= 200; ++k) seen.insert (roundToInt (ed->screenParam (6, 5, (float) k / 200.0f) * 7000.0));
+        ed->screenParam (4, 5);
+        check (seen.size() == 8, "Speed Sync : 8 positions, pas une de plus");
+        open ("Eight Echo", 0);
+        check (ed->screenParam (1, 6, 0.5f) == 1.0 && ed->screenParam (4, 6) == 0.0, "Tap : poussoir, relâché au lever du doigt");
+        ed->screenParam (1, 5, 0.5f); ed->showScreen (0);
+        check (val ("Footswitch (hold)") == 0.0, "poussoir tenu puis panneau fermé : relâché");
+        const int linked = open ("Darkbass", 1);
+        ed->screenParam (1, 7, 0.9f); ed->screenParam (4, 7);                      // Model : VDU
+        const int vdu = (int) ed->screenParam (0, 2);
+        check (vdu == linked + 1, "Darkbass : EQ Mode n'apparaît qu'avec le modèle qui a son propre égaliseur");
+        const int cabs = open ("Darkbass", 1);
+        ed->screenParam (1, 4, 0.9f); ed->screenParam (4, 4);
+        check ((int) ed->screenParam (0, 1) == cabs + 16, "Darkbass : réglages des baffles montrés quand la section est allumée");
+        open ("QMix", 0);
+        const int q0 = open ("QMix", 0); ed->screenParam (1, 3, 0.9f); ed->screenParam (4, 3);
+        check ((int) ed->screenParam (0, 0) > q0 + 10, "QMix : les réglages d'une bande apparaissent quand elle sert");
+        open ("Grinder", 0);
+        for (auto* n : { "Freeze Shimmer", "Peachy", "Grinder", "Darkbass" })
+        {
+            const int c = open (n, 0); StringArray by;
+            for (int p = 0; p <= c / 8; ++p) { ed->screenParam (0, p); for (int k = 0; k < 8; ++k) { const auto nm = ed->screenParamName (k); if (nm.startsWith ("Bypass")) by.add (nm.fromFirstOccurrenceOf (" ", false, false).substring (2)); } }
+            auto u = by; u.removeDuplicates (false);
+            check (by.size() >= 3 && u.size() == by.size(), String (n) + " : chaque bypass a son nom : " + by.joinIntoString (", "));
+        }
+        std::printf ("%d echecs\n", failures);
+        return failures;
+    }
+    for (auto& plug : th->names)
+    {
+        const auto n = FxCat::shortName (plug);
+        if (want[0] != "all" && want.size() > 0 && ! want.contains (n, true)) continue;
+        th->only (plug);
+        e.refreshNow();
+        ed->showScreen (2, 1);
+        const int total = (int) ed->screenParam (0, 0), pages = jmax (1, (total + 7) / 8);
+        for (int p = 0; p < pages; ++p)
+        {
+            ed->screenParam (0, p);
+            pump (2);
+            auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.25f);
+            File f (out + "/param_" + n.replaceCharacter (' ', '_') + "_" + String (p + 1) + ".png"); f.deleteFile();
+            FileOutputStream os (f); PNGImageFormat().writeImageToStream (img, os);
+        }
+        std::printf ("%s : %d reglages, %d pages\n", n.toRawUTF8(), total, pages);
+    }
+    return 0;
+}
+
 int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI init;
     const String out = argc > 1 ? argv[1] : ".";
+    if (argc > 2)
+    {
+        StringArray want;
+        for (int a = 3; a < argc; ++a) want.add (argv[a]);
+        return paramShots (out, File (String (argv[2])), want);
+    }
     OctopusProcessor proc;
     auto& e = proc.getEngine();
     e.refreshNow();

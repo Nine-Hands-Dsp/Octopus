@@ -5,9 +5,11 @@
 #include "OctoSettings.h"
 #include "ColourPicker.h"
 #include "Routing.h"
+#include "ParamGuide.h"
 #include "MenuStyle.h"
 #include "ChocolateLoader.h"
 #include <BinaryData.h>
+#include <algorithm>
 
 using namespace juce;
 namespace L = OctoLayout;
@@ -196,6 +198,7 @@ public:
         if (! isPositiveAndBelow (chainIndex, eng.chain().size())) return;
         overlay = Overlay::params;
         paramGuid = eng.chain().getReference (chainIndex).guid;
+        releaseParam();
         paramPage = 0;
         presetMode = false;
         midiView = false;
@@ -212,6 +215,7 @@ public:
     }
     void closeOverlay()
     {
+        releaseParam();
         overlay = Overlay::none;
         hideEditors();
         askRepaint (screenPx());
@@ -422,11 +426,16 @@ private:
     // paramètres
     String paramGuid;
     int paramPage = 0, paramDrag = -1;
-    struct ParamView { int index; String name, text; double value; int steps; };
-    // paramètres affichés : ceux du plugin sans le MIDI, ou seulement le MIDI (bouton MIDI) ; liste faite une fois par effet
+    struct ParamView { int item; String text; double value; };
+    // réglages affichés (ParamGuide) : ceux du plugin sans le MIDI, ou seulement le MIDI (bouton MIDI)
     bool midiView = false;
-    Array<int> paramList;
+    ParamGuide::Guide guide;
     String paramListKey;
+    int paramHeld = -1;                    // bouton poussoir tenu (numéro du paramètre)
+    int paramDragId = -1;                  // paramètre en cours de réglage
+    int stepDir = 0, stepCell = 0;         // « - » / « + » tenu : -1 / 1, et sa case
+    double stepAtMs = 0.0;                 // heure du prochain pas quand on tient « - » ou « + »
+    int hoverPart = 0;                     // partie de la case sous la souris (ParamPart)
     // double-clic sur un bloc : détecté par Octopus lui-même (même bloc, moins de 650 ms entre les deux appuis),
     // et la bascule ON / OFF d'un clic simple est annulée si le double-clic arrive après elle
     String lastClickGuid, toggledGuid;
@@ -1808,7 +1817,7 @@ private:
             const int pages = jmax (1, (paramCount + 7) / 8);
             v.push_back ({ { 400.0f, 84.0f, 110.0f, 36.0f }, bPresets, "PRESETS", presetMode });
             v.push_back ({ { 516.0f, 84.0f, 104.0f, 36.0f }, bParamWindow, "WINDOW", f != nullptr && f->open });
-            v.push_back ({ { 626.0f, 84.0f, 76.0f, 36.0f }, bParamMidi, "MIDI", midiView && ! presetMode });
+            v.push_back ({ { 626.0f, 84.0f, 76.0f, 36.0f }, bParamMidi, "MIDI", midiView && ! presetMode, midiView || ! guide.midi.empty() });
             if (presetMode)
             {
                 // flèches : preset précédent / suivant (comme les flèches du menu de presets de REAPER)
@@ -2891,8 +2900,40 @@ private:
         for (int i = 0; i < eng.chain().size(); ++i) if (eng.chain().getReference (i).guid == paramGuid) return i;
         return -1;
     }
-    Rectangle<float> paramCell (int k) const { return { 16.0f + 520.0f * (float) (k % 2), 134.0f + 112.0f * (float) (k / 2), 512.0f, 100.0f }; }
-    Rectangle<float> paramBar (int k) const { auto c = paramCell (k); return { c.getX() + 14.0f, c.getY() + 62.0f, c.getWidth() - 28.0f, 22.0f }; }
+    // case d'un réglage : nom et valeur, explication, commande (v1.18.141 : un peu plus haute, l'écran avait la place)
+    Rectangle<float> paramCell (int k) const { return { 16.0f + 520.0f * (float) (k % 2), 132.0f + 121.0f * (float) (k / 2), 512.0f, 113.0f }; }
+    enum ParamPart { partNone, partLess, partMore, partBar };
+    static constexpr int kMaxSegments = 12;                // au-delà, un sélecteur est une barre à crans avec « - » et « + »
+    static bool hasSegments (const ParamGuide::Item& it) { return it.kind == ParamGuide::Kind::push || (it.kind == ParamGuide::Kind::choice && (int) it.pos.size() <= kMaxSegments); }
+    Rectangle<float> paramBar (int k) const
+    {
+        const auto c = paramCell (k);
+        if (hasSegments (itemOf (k))) return { c.getX() + 14.0f, c.getY() + 62.0f, c.getWidth() - 28.0f, 36.0f };
+        return { c.getX() + 48.0f, c.getY() + 63.0f, c.getWidth() - 96.0f, 20.0f };
+    }
+    Rectangle<float> paramStepRect (int k, bool more) const          // « - » et « + », de chaque côté de la barre
+    {
+        const auto b = paramBar (k);
+        return { more ? b.getRight() + 4.0f : b.getX() - 38.0f, b.getY() - 9.0f, 34.0f, b.getHeight() + 18.0f };
+    }
+    const ParamGuide::Item& itemOf (int k) const { return guide.items[(size_t) params.getReference (k).item]; }
+    int paramPart (int k, Point<float> p) const
+    {
+        const auto bar = paramBar (k);
+        if (hasSegments (itemOf (k))) return bar.expanded (6.0f, 9.0f).contains (p) ? partBar : partNone;
+        if (paramStepRect (k, false).contains (p)) return partLess;
+        if (paramStepRect (k, true).contains (p)) return partMore;
+        return bar.expanded (4.0f, 14.0f).contains (p) ? partBar : partNone;
+    }
+    int paramHoverPart (int k, Point<float> p) const                 // sélecteur : 10 x (rang + 1) de la case survolée en plus
+    {
+        const int part = paramPart (k, p);
+        if (part != partBar || itemOf (k).kind != ParamGuide::Kind::choice || ! hasSegments (itemOf (k))) return part;
+        float size = 0.0f;
+        const auto segs = paramSegments (k, size);
+        for (size_t j = 0; j < segs.size(); ++j) if (segs[j].expanded (2.0f, 8.0f).contains (p)) return part + 10 * ((int) j + 1);
+        return part;
+    }
 
     // lit les paramètres affichés (au plus 8) ; renvoie true si quelque chose a changé
     String paramPresetName;            // preset du plugin affiché (vide : réglages libres)
@@ -2906,17 +2947,16 @@ private:
                             ? upresets[(size_t) userCur].name : h.presetName (i);
             if (pn != paramPresetName) { paramPresetName = pn; force = true; }
         }
-        const auto key = paramGuid + (midiView ? "/midi" : "/main") + "/" + String (h.numParams (i));
-        if (key != paramListKey)
         {
-            // tout ce qui concerne le MIDI (canal, learn, CC émulés...) est rangé derrière le bouton MIDI
-            paramList.clearQuick();
-            const int n = h.numParams (i);
-            for (int p = 0; p < n; ++p)
-                if (h.paramName (i, p).containsIgnoreCase ("MIDI") == midiView) paramList.add (p);
-            paramListKey = key;
+            // interrupteur dont Octopus se sert pour ce bloc (celui de la pédale, ou -1 : bypass de REAPER)
+            bool inv = false;
+            const int sw = eng.usesPedalBypass (i) ? eng.pedalBypassParam (i, inv) : -1;
+            const auto key = paramGuid + "/" + String (h.numParams (i)) + "/" + String (sw);
+            if (key != paramListKey) { guide.build (h, i, eng.chain().getReference (i).original, sw); paramListKey = key; }
+            else guide.refresh (h, i);                             // réglages qui n'existent que dans certains modes
         }
-        paramCount = paramList.size();
+        const auto& list = midiView ? guide.midi : guide.main;
+        paramCount = (int) list.size();
         const int pages = jmax (1, (paramCount + 7) / 8);
         paramPage = jlimit (0, pages - 1, paramPage);
         params.clearQuick();
@@ -2925,9 +2965,11 @@ private:
         {
             const int idx = paramPage * 8 + k;
             if (idx >= paramCount) break;
-            const int p = paramList[idx];
-            ParamView pv { p, h.paramName (i, p), h.paramText (i, p), h.getParam (i, p), h.paramSteps (i, p) };
-            sig << pv.name << pv.text << String (pv.value, 4) << "|";
+            auto& it = guide.items[(size_t) list[(size_t) idx]];
+            guide.ensure (h, i, it);
+            const double v = h.getParam (i, it.param);
+            ParamView pv { list[(size_t) idx], guide.text (h, i, it, v), v };
+            sig << it.name << pv.text << String (pv.value, 4) << "|";
             params.add (pv);
         }
         sig << paramCount << paramPage;
@@ -2969,43 +3011,189 @@ private:
             return;
         }
         const auto col = FxCat::colour (kind);
-        for (int k = 0; k < params.size(); ++k)
+        for (int k = 0; k < params.size(); ++k) drawParam (g, k, col);
+    }
+
+    float unitWidth (Typeface::Ptr tf, float size, const String& t) const { return GlyphArrangement::getStringWidth (font (tf, size), t) / (L::kG * s); }
+
+    // cases d'un sélecteur : largeurs égales, sinon selon les noms, sinon sur deux rangées ; size = 0 : noms trop longs, non écrits
+    std::vector<Rectangle<float>> paramSegments (int k, float& size) const
+    {
+        const auto& it = itemOf (k);
+        const auto bar = paramBar (k);
+        const int n = jmax (1, (int) it.pos.size());
+        const float gap = 4.0f;
+        std::vector<Rectangle<float>> out;
+        size = 0.0f;
+        const auto widths = [&] (float sz, float pad)
         {
-            const auto& pv = params.getReference (k);
-            const auto cell = S (paramCell (k));
-            g.setColour (hoverParam == k || paramDrag == k ? kScrPanel2.brighter (0.08f) : kScrPanel);
-            g.fillRoundedRectangle (cell, S (8.0f));
-            // nom du paramètre : grand et lisible ; valeur telle que le plugin l'affiche
-            g.setFont (font (tfMedium, 23.0f));
-            g.setColour (kText);
-            g.drawText (pv.name, cell.reduced (S (14.0f), 0.0f).withY (cell.getY() + S (8.0f)).withHeight (S (38.0f)).withTrimmedRight (S (170.0f)), Justification::centredLeft, true);
-            g.setFont (font (tfBold, 21.0f));
-            g.setColour (col.brighter (0.4f));
-            g.drawText (pv.text, cell.reduced (S (14.0f), 0.0f).withY (cell.getY() + S (8.0f)).withHeight (S (38.0f)).removeFromRight (S (200.0f)), Justification::centredRight, true);
-            const auto bar = S (paramBar (k));
-            const float v = (float) jlimit (0.0, 1.0, pv.value);
-            g.setColour (kScrBg);
-            g.fillRoundedRectangle (bar, bar.getHeight() * 0.5f);
-            if (pv.steps >= 2)
+            std::vector<float> t;
+            for (auto& l : it.labels) t.push_back (unitWidth (tfBold, sz, l) + pad);
+            return t;
+        };
+        const auto row = [&] (const std::vector<float>& t, int from, int to, Rectangle<float> area)        // place restante partagée
+        {
+            float sum = gap * (float) (to - from - 1);
+            for (int j = from; j < to; ++j) sum += t[(size_t) j];
+            const float more = (area.getWidth() - sum) / (float) (to - from);
+            float x = area.getX();
+            for (int j = from; j < to; ++j) { const float w = t[(size_t) j] + more; out.push_back ({ x, area.getY(), w, area.getHeight() }); x += w + gap; }
+        };
+        const auto fits = [&] (const std::vector<float>& t, int from, int to)
+        {
+            float sum = gap * (float) (to - from - 1);
+            for (int j = from; j < to; ++j) sum += t[(size_t) j];
+            return sum <= bar.getWidth();
+        };
+        if (it.labels.size() == n)
+        {
+            for (float sz : { 16.0f, 15.0f, 14.0f })
             {
-                // paramètre à crans (modes, interrupteurs) : une case par position, la position choisie allumée
-                const int n = pv.steps;
-                const int cur = roundToInt (v * (float) (n - 1));
-                const float gap = n <= 24 ? S (4.0f) : 0.0f;
-                const float w = (bar.getWidth() - gap * (float) (n - 1)) / (float) n;
-                for (int st = 0; st < n; ++st)
-                {
-                    const auto seg = Rectangle<float> (bar.getX() + (w + gap) * (float) st, bar.getY(), w, bar.getHeight());
-                    g.setColour (st == cur ? col : (st < cur && n > 4 ? col.withAlpha (0.35f) : kScrPanel2.brighter (0.15f)));
-                    g.fillRoundedRectangle (seg, jmin (seg.getHeight(), seg.getWidth()) * 0.35f);
-                }
+                const auto t = widths (sz, 14.0f);
+                const float widest = *std::max_element (t.begin(), t.end());
+                if (((widest + gap) * (float) n - gap) <= bar.getWidth()) { size = sz; row (std::vector<float> ((size_t) n, widest), 0, n, bar); return out; }
+                if (sz <= 15.0f && fits (t, 0, n)) { size = sz; row (t, 0, n, bar); return out; }
             }
-            else
+            const auto two = Rectangle<float> (bar.getX(), paramCell (k).getY() + 57.0f, bar.getWidth(), 48.0f);
+            for (float sz : { 14.0f, 13.0f, 12.0f })
             {
-                g.setColour (col.withAlpha (0.85f));
-                g.fillRoundedRectangle (bar.withWidth (jmax (bar.getHeight(), bar.getWidth() * v)), bar.getHeight() * 0.5f);
+                const auto t = widths (sz, 12.0f);
+                for (int cut : { (n + 1) / 2, n / 2, (n + 1) / 2 + 1, jmax (1, n / 2 - 1) })
+                    if (n >= 3 && cut < n && fits (t, 0, cut) && fits (t, cut, n))
+                    {
+                        size = sz;
+                        row (t, 0, cut, two.withHeight (22.5f));
+                        row (t, cut, n, two.withTrimmedTop (25.5f));
+                        return out;
+                    }
             }
         }
+        row (std::vector<float> ((size_t) n, 1.0f), 0, n, bar);
+        return out;
+    }
+
+    void drawParam (Graphics& g, int k, Colour col)
+    {
+        const auto& pv = params.getReference (k);
+        const auto& it = itemOf (k);
+        const auto c = paramCell (k);
+        const bool hov = hoverParam == k, held = it.kind == ParamGuide::Kind::push && paramHeld == it.param;
+        g.setColour (hov || paramDrag == k ? kScrPanel2.brighter (0.05f) : kScrPanel);
+        g.fillRoundedRectangle (S (c), S (8.0f));
+
+        // valeur telle que le plugin l'affiche (un sélecteur la montre dans sa case allumée)
+        const bool segments = hasSegments (it);
+        float segSize = 0.0f;
+        std::vector<Rectangle<float>> segs;
+        if (segments && it.kind == ParamGuide::Kind::choice) segs = paramSegments (k, segSize);
+        const bool writeValue = it.kind != ParamGuide::Kind::push && ! (segments && segSize > 0.0f);
+        float valueW = 0.0f;
+        if (writeValue)
+        {
+            float sz = 21.0f;
+            while (sz > 15.0f && unitWidth (tfBold, sz, pv.text) > 250.0f) sz -= 1.0f;
+            valueW = jmin (250.0f, unitWidth (tfBold, sz, pv.text) + 2.0f);
+            g.setFont (font (tfBold, sz));
+            g.setColour (col.brighter (0.4f));
+            g.drawText (pv.text, S (Rectangle<float> (c.getRight() - 14.0f - valueW, c.getY() + 7.0f, valueW, 28.0f)), Justification::centredRight, true);
+        }
+        // nom, puis ce que fait le réglage
+        const float nameW = c.getWidth() - 28.0f - (valueW > 0.0f ? valueW + 14.0f : 0.0f);
+        float ns = 21.0f;
+        while (ns > 16.0f && unitWidth (tfMedium, ns, it.name) > nameW) ns -= 1.0f;
+        g.setFont (font (tfMedium, ns));
+        g.setColour (kText);
+        g.drawText (it.name, S (Rectangle<float> (c.getX() + 14.0f, c.getY() + 7.0f, nameW, 28.0f)), Justification::centredLeft, true);
+        if (it.hint.isNotEmpty())
+        {
+            float hs = 15.0f;
+            while (hs > 12.5f && unitWidth (tfRegular, hs, it.hint) > c.getWidth() - 28.0f) hs -= 0.5f;
+            g.setFont (font (tfRegular, hs));
+            g.setColour (kDim);
+            g.drawText (it.hint, S (Rectangle<float> (c.getX() + 14.0f, c.getY() + 34.0f, c.getWidth() - 28.0f, 20.0f)), Justification::centredLeft, true);
+        }
+
+        const auto ink = col.getPerceivedBrightness() > 0.62f ? kScrBg : kText;                  // texte sur la couleur de l'effet
+        const auto off = kScrPanel2.brighter (0.10f);
+        if (it.kind == ParamGuide::Kind::push)
+        {
+            const auto b = S (paramBar (k));
+            g.setColour (held || pv.value >= 0.5 ? col : (hov && hoverPart == partBar ? off.brighter (0.12f) : off));
+            g.fillRoundedRectangle (b, S (8.0f));
+            g.setFont (font (tfBold, 16.0f));
+            g.setColour (held || pv.value >= 0.5 ? ink : kText.withAlpha (0.85f));
+            g.drawText ("PRESS", b, Justification::centred);
+            return;
+        }
+        if (segments)
+        {
+            const int cur = ParamGuide::Guide::current (it, pv.value);
+            for (int j = 0; j < (int) segs.size(); ++j)
+            {
+                const auto b = S (segs[(size_t) j]);
+                const bool on = j == cur, over = hov && hoverPart == partBar + 10 * (j + 1);
+                // position « éteinte » choisie : gris clair, jamais la couleur de l'effet
+                const auto& nm = it.labels[j];
+                const bool dead = nm.equalsIgnoreCase ("off") || nm.equalsIgnoreCase ("bypassed") || nm.equalsIgnoreCase ("inactive");
+                g.setColour (on ? (dead ? Colour (0xff5b6472) : col) : (over ? off.brighter (0.12f) : off));
+                g.fillRoundedRectangle (b, jmin (S (8.0f), b.getWidth() * 0.35f));
+                if (segSize <= 0.0f) continue;
+                g.setFont (font (tfBold, segSize));
+                g.setColour (on ? (dead ? kText : ink) : kText.withAlpha (0.72f));
+                g.drawText (nm, b, Justification::centred, false);
+            }
+            return;
+        }
+
+        // barre : potard, ou sélecteur à beaucoup de positions
+        const auto bu = paramBar (k);
+        const auto bar = S (bu);
+        const float v = (float) jlimit (0.0, 1.0, pv.value);
+        g.setColour (kScrBg);
+        g.fillRoundedRectangle (bar, bar.getHeight() * 0.5f);
+        g.setColour (col.withAlpha (0.9f));
+        String mid;
+        bool first = v <= 0.0005f, last = v >= 0.9995f;
+        if (it.kind == ParamGuide::Kind::choice)
+        {
+            const int n = (int) it.pos.size(), cur = ParamGuide::Guide::current (it, pv.value);
+            const float w = jmax (bar.getHeight(), bar.getWidth() / (float) n);
+            g.fillRoundedRectangle (bar.withWidth (w).translated ((bar.getWidth() - w) * (float) cur / (float) jmax (1, n - 1), 0.0f), bar.getHeight() * 0.5f);
+            mid = String (cur + 1) + " / " + String (n);
+            first = cur == 0; last = cur == n - 1;
+        }
+        else if (it.sc.zero > 0.0)                                                                 // réglage autour d'un centre : part du zéro
+        {
+            const float z = bar.getX() + bar.getWidth() * (float) it.sc.zero, x = bar.getX() + bar.getWidth() * v, r0 = bar.getHeight() * 0.5f;
+            Graphics::ScopedSaveState ss (g);
+            Path round; round.addRoundedRectangle (bar, r0);
+            g.reduceClipRegion (round);
+            g.fillRect (Rectangle<float>::leftTopRightBottom (jmin (z, x), bar.getY(), jmax (z, x), bar.getBottom()));
+            g.setColour (kText.withAlpha (0.85f));
+            g.fillRect (Rectangle<float> (z - S (1.0f), bar.getY(), S (2.0f), bar.getHeight()));
+            g.setColour (col.brighter (0.5f));
+            g.fillRect (Rectangle<float> (jlimit (bar.getX(), bar.getRight() - S (4.0f), x - S (2.0f)), bar.getY(), S (4.0f), bar.getHeight()));
+        }
+        else if (v > 0.0f) g.fillRoundedRectangle (bar.withWidth (jmax (bar.getHeight(), bar.getWidth() * v)), bar.getHeight() * 0.5f);
+
+        // un pas à la fois
+        for (const bool more : { false, true })
+        {
+            const auto b = paramStepRect (k, more);
+            const bool over = hov && hoverPart == (more ? partMore : partLess), end = more ? last : first;
+            g.setColour (end ? kFaint : (over ? kText : kDim));
+            const auto m = S (b).getCentre();
+            const float l = S (6.5f), t = S (2.2f);
+            g.fillRoundedRectangle (Rectangle<float> (2.0f * l, t).withCentre (m), t * 0.5f);
+            if (more) g.fillRoundedRectangle (Rectangle<float> (t, 2.0f * l).withCentre (m), t * 0.5f);
+        }
+        // bouts de la course
+        g.setFont (font (tfRegular, 13.5f));
+        g.setColour (kDim.withAlpha (0.8f));
+        const auto cap = Rectangle<float> (bu.getX(), bu.getBottom() + 5.0f, bu.getWidth(), 18.0f);
+        if (mid.isNotEmpty()) g.drawText (mid, S (cap), Justification::centred);
+        g.drawText (it.left, S (cap.withWidth (cap.getWidth() * 0.45f)), Justification::centredLeft, true);
+        g.drawText (it.right, S (cap.withTrimmedLeft (cap.getWidth() * 0.55f)), Justification::centredRight, true);
     }
 
     // ---- presets du plugin (usine / utilisateur, ceux de la liste de REAPER)
@@ -3244,23 +3432,69 @@ private:
         drawListCues (g, rows, 2, (float) presetScroll, presetScroll * kListRows + 1, shownTo, presetTotal(), "presets");
     }
 
-    void setParamFromX (int k, float x)
+    // ---- commandes du panneau : la valeur saute de cran en cran, jamais entre deux
+    void setParamValue (int k, double v)
     {
-        if (! isPositiveAndBelow (k, params.size())) return;
-        const auto bar = paramBar (k);
-        double v = jlimit (0.0, 1.0, (double) ((x - bar.getX()) / bar.getWidth()));
         const int i = paramFxIndex();
-        if (i < 0) return;
-        const auto& pv = params.getReference (k);
-        if (pv.steps >= 2)
-        {
-            // à crans : la case sous la souris, jamais une valeur intermédiaire
-            const int n = pv.steps;
-            v = (double) jlimit (0, n - 1, (int) std::floor (v * n)) / (double) (n - 1);
-            if (std::abs (v - pv.value) < 1.0e-6) return;
-        }
-        eng.chainHost().setParam (i, pv.index, v);
+        if (i < 0 || std::abs (v - params.getReference (k).value) < 1.0e-7) return;
+        eng.chainHost().setParam (i, itemOf (k).param, v);
         if (pollParams (false)) askRepaint (screenPx());
+    }
+
+    void setParamFrom (int k, Point<float> p)
+    {
+        const int i = paramFxIndex();
+        if (i < 0 || ! isPositiveAndBelow (k, params.size()) || itemOf (k).param != paramDragId) return;      // la liste a changé (autre mode)
+        const auto& it = itemOf (k);
+        const auto bar = paramBar (k);
+        const double f = jlimit (0.0, 1.0, (double) ((p.x - bar.getX()) / bar.getWidth()));
+        if (it.kind == ParamGuide::Kind::choice)
+        {
+            const int n = (int) it.pos.size();
+            int at = jlimit (0, n - 1, (int) std::floor (f * n));
+            if (hasSegments (it))
+            {
+                float size = 0.0f, best = 1.0e9f;                               // la case la plus proche (une ou deux rangées)
+                const auto segs = paramSegments (k, size);
+                for (int j = 0; j < n; ++j)
+                {
+                    const float d = segs[(size_t) j].getConstrainedPoint (p).getDistanceFrom (p);
+                    if (d < best) { best = d; at = j; }
+                }
+            }
+            setParamValue (k, it.pos[(size_t) at]);
+            return;
+        }
+        setParamValue (k, guide.snap (eng.chainHost(), i, it, f));
+    }
+
+    void stepParam (int k, int dir)
+    {
+        const int i = paramFxIndex();
+        if (i < 0 || ! isPositiveAndBelow (k, params.size()) || itemOf (k).param != paramDragId) { stepDir = 0; return; }
+        setParamValue (k, guide.nudge (eng.chainHost(), i, itemOf (k), params.getReference (k).value, dir));
+    }
+
+    void paramDown (int k, Point<float> p)
+    {
+        const int part = paramPart (k, p);
+        if (part == partNone) return;
+        const auto& it = itemOf (k);
+        paramDragId = it.param;
+        if (it.kind == ParamGuide::Kind::push) { paramHeld = it.param; setParamValue (k, 1.0); askRepaint (screenPx()); return; }
+        if (part == partBar) { paramDrag = k; setParamFrom (k, p); return; }
+        stepCell = k; stepDir = part == partMore ? 1 : -1;
+        stepAtMs = Time::getMillisecondCounterHiRes() + 420.0;             // maintenu : les pas s'enchaînent
+        stepParam (k, stepDir);
+    }
+
+    void releaseParam()                                                    // bouton poussoir relâché
+    {
+        if (paramHeld < 0) return;
+        const int i = paramFxIndex();
+        if (i >= 0) eng.chainHost().setParam (i, paramHeld, 0.0);
+        paramHeld = -1;
+        askRepaint (screenPx());
     }
 
     // banks
@@ -3818,7 +4052,7 @@ private:
     void updateHover (Point<float> p)
     {
         const int hb = buttonAt (p);
-        int hs = -1, hi = -1, hf = -1, hp = -1;
+        int hs = -1, hi = -1, hf = -1, hp = -1, hpart = 0;
         if (overlay == Overlay::none) { hs = eng.isReady() ? slotAt (p) : -1; hf = footerAt (p); }
         else if (overlay == Overlay::browser)
         {
@@ -3832,7 +4066,7 @@ private:
             if (hi >= 0 && presetScroll * kListRows + hi >= presetTotal()) hi = -1;
         }
         else if (overlay == Overlay::params)
-            for (int k = 0; k < params.size(); ++k) if (paramCell (k).contains (p)) { hp = k; break; }
+            for (int k = 0; k < params.size(); ++k) if (paramCell (k).contains (p)) { hp = k; hpart = paramHoverPart (k, p); break; }
         hoverPos = p;
         int hla = -1, hnk = -1;
         if (overlay == Overlay::none && eng.isReady())
@@ -3844,10 +4078,10 @@ private:
             if (hnk < 0 && laneLetterAt (p, lg, ll)) hnk = 1000 + lg * 4 + ll;   // survol d'une lettre de voie
         }
         if (hla != hoverLaneAdd || hnk != hoverNodeKey) { hoverLaneAdd = hla; hoverNodeKey = hnk; askRepaint (screenPx()); }
-        if (hb != hoverBtn || hs != hoverSlot || hi != hoverItem || hf != hoverFooter || hp != hoverParam)
+        if (hb != hoverBtn || hs != hoverSlot || hi != hoverItem || hf != hoverFooter || hp != hoverParam || hpart != hoverPart)
         {
             if (hi != hoverItem) { hoverItemMs = Time::getMillisecondCounterHiRes(); tipShown = false; }   // la bulle attend 0,8 s
-            hoverBtn = hb; hoverSlot = hs; hoverItem = hi; hoverFooter = hf; hoverParam = hp;
+            hoverBtn = hb; hoverSlot = hs; hoverItem = hi; hoverFooter = hf; hoverParam = hp; hoverPart = hpart;
             askRepaint (screenPx());
         }
     }
@@ -4025,7 +4259,7 @@ private:
         if (overlay == Overlay::params)
         {
             for (int k = 0; k < params.size(); ++k)
-                if (paramCell (k).contains (p)) { paramDrag = k; setParamFromX (k, p.x); return; }
+                if (paramCell (k).contains (p)) { if (! e.mods.isPopupMenu()) paramDown (k, p); return; }       // sur le nom : rien ne bouge
             return;
         }
         if (overlay == Overlay::banks)
@@ -4161,7 +4395,7 @@ private:
     {
         const auto p = toLocal (e.position);
         if (sbDragging) { if (sbActive()) sbDragTo (p.y); return; }
-        if (overlay == Overlay::params && paramDrag >= 0) { setParamFromX (paramDrag, p.x); return; }
+        if (overlay == Overlay::params && paramDrag >= 0) { setParamFrom (paramDrag, p); return; }
         if (mixGroup >= 0 && mixDragLane >= 0) { mixerDrag (p); return; }
         if (downSlot < 0) return;
         if (! dragging && p.getDistanceFrom (downPos) > 7.0f) dragging = true;
@@ -4185,7 +4419,8 @@ private:
             pressedFs = -1;
             askRepaint (r (Rectangle<float> (L::fsSprite, L::fsSprite).withCentre ({ L::fsX[f], L::fsY })).toNearestInt());
         }
-        paramDrag = -1;
+        paramDrag = -1; stepDir = 0;
+        releaseParam();
         mixDragLane = -1; mixDragWhat = -1;
         if (downSlot >= 0)
         {
@@ -5199,6 +5434,12 @@ private:
         }
         else if (drawnTuner) { drawnTuner = false; askRepaint (screenPx()); }
 
+        if (stepDir != 0 && overlay == Overlay::params && Time::getMillisecondCounterHiRes() >= stepAtMs)
+        {
+            stepAtMs = Time::getMillisecondCounterHiRes() + 70.0;
+            stepParam (stepCell, stepDir);
+        }
+
         // écran : redessiné seulement quand l'état affiché change
         if (eng.generation() != drawnGen)
         {
@@ -5489,6 +5730,25 @@ void OctopusEditor::screenFavourite (int visibleIndex)
 }
 
 void OctopusEditor::screenParamsMidi() { view->toggleMidiView(); }
+
+// 0 : page « cell » ; 1 : appui à « at » (0 à 1) sur la commande de la case ; 2 / 3 : « - » / « + » ; 4 : relâchement ;
+// 5 : clic sur le nom ; 6 : glisser jusqu'à « at ». Renvoie la valeur du réglage de la case.
+String OctopusEditor::screenParamName (int cell) { return isPositiveAndBelow (cell, view->params.size()) ? view->itemOf (cell).name : String(); }
+double OctopusEditor::screenParam (int op, int cell, float at)
+{
+    auto& v = *view;
+    if (op == 0) { v.paramPage = cell; v.pollParams (true); v.askRepaint (v.screenPx()); return v.paramCount; }
+    if (! isPositiveAndBelow (cell, v.params.size())) return -1.0;
+    const auto bar = v.paramBar (cell);
+    const auto p = Point<float> (bar.getX() + bar.getWidth() * at, bar.getCentreY());
+    if (op == 1) v.paramDown (cell, p);
+    else if (op == 2 || op == 3) { v.paramDown (cell, v.paramStepRect (cell, op == 3).getCentre()); v.stepDir = 0; }
+    else if (op == 4) { v.paramDrag = -1; v.stepDir = 0; v.releaseParam(); }
+    else if (op == 5) v.paramDown (cell, v.paramCell (cell).getTopLeft() + Point<float> (60.0f, 20.0f));
+    else if (op == 6) v.setParamFrom (cell, p);
+    v.pollParams (true);
+    return isPositiveAndBelow (cell, v.params.size()) ? v.params.getReference (cell).value : -1.0;
+}
 
 // test du clic / double-clic : temps en ms (appui, relâchement) pour chaque clic, puis attente ; renvoie true si un double-clic est reconnu
 bool OctopusEditor::testBlockClicks (int slot, const Array<double>& downUp, double waitMs)

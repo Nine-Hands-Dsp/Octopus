@@ -77,6 +77,9 @@ public:
     // Semitones : transposition en entrée (globale, rappelée par les presets qui en gardent une)
     int  semitonesPreset() const noexcept { return semiIdx.load(); }
     void setSemitonesPreset (int i);
+   #if OCTOPUS_DEMO_ONLY
+    static inline std::function<std::unique_ptr<ChainHost>()> testHost;      // outil de rendu : autre chaîne simulée
+   #endif
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<int> uiWidth { 0 };         // v1.18.95 : largeur libre (coin bas droit tiré), 0 = taille du menu
     std::atomic<int> uiScaleIdx { -1 };     // -1 = taille par défaut (réglage commun) ; 0..3 = 50 / 60 / 75 / 100 %
