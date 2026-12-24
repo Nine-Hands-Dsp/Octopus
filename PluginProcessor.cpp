@@ -2,6 +2,7 @@
 #include "OctoSettings.h"
 #include "PluginEditor.h"
 #include "NineHandsFolder.h"
+#include "BinaryData.h"
 #if ! OCTOPUS_DEMO_ONLY
  #include "ReaperBridge.h"
 #endif
@@ -506,6 +507,19 @@ void OctopusProcessor::timerCallback()
     engine->tick();
     updateChroma();
     syncTunerThread();
+   #if ! OCTOPUS_DEMO_ONLY
+    // v1.18.139 : bouton « Pédales » de la fenêtre MIDI de REAPER, installé au premier lancement (~3 s après l'ouverture)
+    if (! midiButtonDone && bridge != nullptr && ++midiButtonTick > 90 && bridge->ready())
+    {
+        midiButtonDone = true;
+        ChainHost::MidiButton b;
+        b.script = juce::String (juce::CharPointer_UTF8 (BinaryData::NH_Pedales_CC_lua), (size_t) BinaryData::NH_Pedales_CC_luaSize);
+        b.icon100.append (BinaryData::nh_pedales_cc_png, (size_t) BinaryData::nh_pedales_cc_pngSize);
+        b.icon150.append (BinaryData::nh_pedales_cc_150_png, (size_t) BinaryData::nh_pedales_cc_150_pngSize);
+        b.icon200.append (BinaryData::nh_pedales_cc_200_png, (size_t) BinaryData::nh_pedales_cc_200_pngSize);
+        if (const auto m = bridge->installMidiButton (b); m.isNotEmpty()) engine->say (m, 12000.0);
+    }
+   #endif
     if (++libTick % 15 == 0) syncLibrary();                 // 2 fois par seconde
 }
 

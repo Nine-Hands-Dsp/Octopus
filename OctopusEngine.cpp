@@ -1,5 +1,6 @@
 #include "OctopusEngine.h"
 #include "OctoSettings.h"
+#include "PedalCc.h"
 #include "FxCategory.h"
 #include "Routing.h"
 
@@ -60,6 +61,8 @@ void OctopusEngine::tick()
     preloadTick();                                                             // v1.18.118
     if (tickCount % 8 == 3) host.tidyWindowTitles();                          // v1.18.127 : titres des fenêtres d'effets
     if (tickCount % 10 == 7) syncMidiTrack (false);                           // v1.18.134 / 137 : pistes MIDI et Print (~3 fois par seconde)
+    if (tickCount % 3 == 1) host.midiEditorSync();                             // v1.18.139 : fenêtre MIDI sur les lignes CC du pédalier
+    if (tickCount % 60 == 41) syncMidiNames();                                 // v1.18.139 : noms de ces lignes (~2 s)
     if (tickCount > 240 && tickCount % 90 == 47) host.cleanOrphans();          // v1.18.135 : pistes d'un Octopus retiré (~3 s)
     if (! msg.isEmpty() && juce::Time::getMillisecondCounterHiRes() >= msgUntil) { msg = {}; ++gen; }
 }
@@ -70,7 +73,19 @@ void OctopusEngine::syncMidiTrack (bool announce)
     if (! host.ready()) return;
     // réglages communs relus toutes les ~2 s (ou tout de suite après un choix au menu) ; l'armement de la piste guitare
     // est suivi ~3 fois par seconde pour que les pistes MIDI et Print soient prêtes quand on lance l'enregistrement
-    if (announce || settingsAge-- <= 0) { settingsAge = 6; midiDev = OctoSettings::text ("midiInput"); }
+    if (announce || settingsAge-- <= 0)
+    {
+        settingsAge = 6;
+        midiDev = OctoSettings::text ("midiInput");
+        // v1.18.139 : rien n'a jamais été choisi (premier lancement) et un seul pédalier connu est branché -> il est pris.
+        // « None » choisi au menu est un choix : il est gardé.
+        if (midiDev.isEmpty() && ! OctoSettings::hasText ("midiInput"))
+        {
+            juce::StringArray pedals;
+            for (auto& n : host.midiInputs()) if (Chocolate::looksLikePedal (n)) pedals.add (n);
+            if (pedals.size() == 1) { midiDev = pedals[0]; OctoSettings::setText ("midiInput", midiDev); announce = true; }
+        }
+    }
     const auto dev = midiDev;
     const auto w = host.midiTrack (dev);
     if (w != midiWarn || announce)
@@ -80,6 +95,41 @@ void OctopusEngine::syncMidiTrack (bool announce)
         else if (announce) say (dev.isEmpty() ? juce::String ("MIDI controller : none (hidden MIDI track removed)")
                                               : "MIDI controller : " + dev, 5000.0);
     }
+}
+
+// ------------------------------------------------------------------ v1.18.139 : noms des CC du pédalier
+std::map<int, juce::String> OctopusEngine::ccNames() const
+{
+    auto m = PedalCc::custom();                             // insert ne remplace jamais un nom déjà là
+    for (int t = 0; t < fsE; ++t) if (const int c = cc[(size_t) t]; juce::isPositiveAndBelow (c, 120)) m.insert ({ c, targetName (t) });
+    for (auto& [c, n] : profileNames) m.insert ({ c, n });
+    return m;
+}
+
+juce::Array<int> OctopusEngine::knownCcs() const
+{
+    std::set<int> s = seenCc;
+    for (auto& [c, n] : ccNames()) { juce::ignoreUnused (n); s.insert (c); }
+    juce::Array<int> r;
+    for (int c : s) r.add (c);
+    return r;
+}
+
+void OctopusEngine::syncMidiNames (int force)
+{
+    if (! host.ready()) return;
+    if (profilesAge-- <= 0) { profilesAge = 10; profileNames = PedalCc::fromProfiles(); }      // fichiers relus toutes les ~20 s
+    host.midiNames (ccNames(), force);
+}
+
+void OctopusEngine::nameCc (int number, const juce::String& name)
+{
+    if (! juce::isPositiveAndBelow (number, 120)) return;
+    PedalCc::setCustom (number, name);
+    syncMidiNames (number);
+    const auto m = ccNames();
+    const auto it = m.find (number);
+    say ("CC " + juce::String (number) + " : " + (it != m.end() ? it->second : juce::String ("no name")), 4000.0);
 }
 
 void OctopusEngine::refreshNow()
@@ -1560,6 +1610,7 @@ void OctopusEngine::input (int t, bool on, std::array<bool, numTargets>& prev, b
 void OctopusEngine::midiCc (int channel, int number, int value)
 {
     // v1.18.111 : un CC ne repond que sur le canal ou il a ete appris (0 = tous les canaux : projets d'avant)
+    if (juce::isPositiveAndBelow (number, 120)) { seenCc.insert (number); lastCc = number; }
     auto same = [&] (int t) { return cc[(size_t) t] == number && (ccCh[(size_t) t] == 0 || ccCh[(size_t) t] == channel); };
     if (learnTarget == fsE || learnTarget == fsF)          // E / F n'ont pas de CC à eux : CC de A+B / C+D (ce CC n'agit pas)
     {

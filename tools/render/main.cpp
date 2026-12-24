@@ -230,6 +230,21 @@ int main (int argc, char** argv)
         ed->showScreen (21, 1); pump (4);
         shot ("octopus_header_rename");
         ed->showScreen (21, 0); pump (2);
+        {   // v1.18.139 : nom d'un CC tapé dans l'en-tête, puis visible dans le menu MIDI
+            const auto sf = OctoSettings::file(); const bool had = sf.existsAsFile(); const auto was = sf.loadFileAsString();
+            const auto preset = e.preset (e.current()).name;
+            e.midiCc (1, 30, 127);
+            ed->showScreen (26, 30); pump (4);
+            shot ("octopus_cc_name");
+            ed->showScreen (21, 0); pump (2);
+            e.nameCc (30, String::fromUTF8 ("C tenu \xc2\xb7 NOIZE"));
+            check (e.ccNames()[30] == String::fromUTF8 ("C tenu \xc2\xb7 NOIZE") && e.knownCcs().contains (30) && e.preset (e.current()).name == preset,
+                   "nom de CC : enregistré, le nom du preset ne change pas");
+            auto img = ed->menuPreview (301);
+            File f (out + "/octopus_menu_cc_names.png"); f.deleteFile();
+            { FileOutputStream os (f); PNGImageFormat().writeImageToStream (img, os); }
+            if (had) sf.replaceWithText (was); else sf.deleteFile();
+        }
         {   // menu clic droit du footswitch A : grille des blocs (A <-> B du groupe + Holyverb cochés)
             e.toggleAssign (0, e.swapKeyOf (0));
             e.toggleAssign (0, e.chain().getReference (idxOf ("Holyverb")).guid);

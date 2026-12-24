@@ -9,7 +9,8 @@ string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" OCTO_VER "${OCTO_PRJ}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${W}/CMakeLists.txt)
 juce_add_binary_data(OctopusAssets SOURCES
   ${W}/background.png ${W}/fs_off.png ${W}/fs_on.png ${W}/design/logo_octopus_blanc.png
-  ${W}/fonts/Poppins-Regular.ttf ${W}/fonts/Poppins-Medium.ttf ${W}/fonts/Poppins-Bold.ttf ${W}/fonts/IBMPlexMono-SemiBold.ttf)
+  ${W}/fonts/Poppins-Regular.ttf ${W}/fonts/Poppins-Medium.ttf ${W}/fonts/Poppins-Bold.ttf ${W}/fonts/IBMPlexMono-SemiBold.ttf
+  ${W}/reaper/NH_Pedales_CC.lua ${W}/reaper/nh_pedales_cc.png ${W}/reaper/nh_pedales_cc_150.png ${W}/reaper/nh_pedales_cc_200.png)
 juce_add_console_app(OctopusRender PRODUCT_NAME "OctopusRender")
 target_sources(OctopusRender PRIVATE main.cpp ${W}/PluginProcessor.cpp ${W}/PluginEditor.cpp ${W}/OctopusEngine.cpp ${W}/WindowMinSize.cpp)
 target_include_directories(OctopusRender PRIVATE ${W})
