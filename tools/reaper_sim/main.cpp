@@ -1283,6 +1283,21 @@ int main()
         double depthAfter = 0; for (int i = idxOf (&tr); i <= idxOf (mt); ++i) depthAfter += gTracks[(size_t) i]->info["I_FOLDERDEPTH"];
         check (nSlots >= 1 && outside && mt->info["I_FOLDERDEPTH"] == -1.0 && depthAfter == 0.0,
                "presets pré-chargés : pistes après la piste MIDI, hors du dossier (leur son ne va pas à la piste d'Octopus)");
+        // v1.18.138 : clic sur le bouton dossier de REAPER -> fin de dossier perdue, tout passait dans la piste d'Octopus
+        mt->info["I_FOLDERDEPTH"] = 0.0;
+        b5.midiTrack ("FootCtrlPlus-bt");
+        double total = 0; for (auto& t : gTracks) total += t->info["I_FOLDERDEPTH"];
+        check (tr.info["I_FOLDERDEPTH"] == 1.0 && mt->info["I_FOLDERDEPTH"] == -1.0 && total == 0.0,
+               "fin de dossier perdue (bouton dossier de REAPER) : la piste MIDI referme le dossier, rien d'autre dedans");
+        tr.info["I_FOLDERDEPTH"] = 0.0;                                    // piste d'Octopus n'est plus un dossier
+        b5.midiTrack ("FootCtrlPlus-bt");
+        total = 0; for (auto& t : gTracks) total += t->info["I_FOLDERDEPTH"];
+        check (tr.info["I_FOLDERDEPTH"] == 1.0 && mt->info["I_FOLDERDEPTH"] == -1.0 && total == 0.0,
+               "piste d'Octopus sortie du dossier : la piste MIDI redevient son enfant");
+        mt->info["I_FOLDERDEPTH"] = 0.0; mt->items = 1;
+        b5.midiTrack ({});
+        check (mt->info["I_FOLDERDEPTH"] == -1.0, "sans contrôleur, piste gardée pour ses appuis : dossier réparé aussi");
+        mt->items = 0;
         OctoSettings::setText ("midiInput", {});
         mt->items = 1;
         b5.midiTrack ({});

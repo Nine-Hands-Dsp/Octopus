@@ -1201,6 +1201,7 @@ juce::String ReaperBridge::midiTrack (const juce::String& device)
             if (api->CountTrackMediaItems != nullptr && api->CountTrackMediaItems (tr) > 0)
             {
                 if (api->GetMediaTrackInfo_Value (tr, "I_RECARM") > 0.5) api->SetMediaTrackInfo_Value (tr, "I_RECARM", 0.0);
+                if (repairMidiFolder (tr) && api->TrackList_AdjustWindows != nullptr) api->TrackList_AdjustWindows (false);
                 return {};
             }
             if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (1);
@@ -1264,6 +1265,7 @@ juce::String ReaperBridge::midiTrack (const juce::String& device)
     if (tr == nullptr) warn = "Could not create Octopus's MIDI track";
     else
     {
+        if (repairMidiFolder (tr)) changedSomething = true;
         setV (tr, "B_MAINSEND", 0.0);
         setV (tr, "I_RECINPUT", 4096.0 + dev * 32.0);                          // MIDI, cet appareil, tous les canaux
         // v1.18.137 : piste guitare (celle d'Octopus) armée -> les appuis du pédalier sont enregistrés avec la prise et
@@ -1305,6 +1307,32 @@ juce::String ReaperBridge::midiTrack (const juce::String& device)
     return warn;
 }
 
+
+// v1.18.138 : dossier de la piste MIDI réparé. Un clic sur le bouton dossier de REAPER (« Toggle track folder ») sur
+// la piste d'Octopus ou sur sa piste MIDI peut retirer la fin du dossier : toutes les pistes suivantes passent alors
+// dans le dossier d'Octopus, dont la sortie Master est coupée (presets pré-chargés) -> plus aucun son. La piste MIDI
+// redevient l'enfant de la piste d'Octopus et referme le dossier ; somme des profondeurs du projet ramenée à 0.
+bool ReaperBridge::repairMidiFolder (void* tr)
+{
+    if (home == nullptr || tr == nullptr) return false;
+    const int homeIdx = (int) api->GetMediaTrackInfo_Value (home, "IP_TRACKNUMBER") - 1;
+    if ((int) api->GetMediaTrackInfo_Value (tr, "IP_TRACKNUMBER") - 1 != homeIdx + 1) return false;
+    const double hd0 = api->GetMediaTrackInfo_Value (home, "I_FOLDERDEPTH");
+    const double md0 = api->GetMediaTrackInfo_Value (tr, "I_FOLDERDEPTH");
+    double hd = hd0, md = md0;
+    if (hd < 0.5) { md = hd + md - 1.0; hd = 1.0; }                 // plus de dossier : la piste MIDI redevient enfant
+    double total = 0.0;
+    for (int i = 0, n = api->CountTracks (project); i < n; ++i)
+        if (auto* t = api->GetTrack (project, i))
+            total += t == home ? hd : t == tr ? md : api->GetMediaTrackInfo_Value (t, "I_FOLDERDEPTH");
+    const double s = hd + md;                                         // > 0 : le dossier d'Octopus ne se ferme pas ici
+    if (total > 0.5 && s > 0.5) md -= std::min (total, s);
+    else if (total < -0.5 && s < -0.5) md += std::min (-total, -s);
+    bool changed = false;
+    if (std::abs (hd - hd0) > 1e-9) { api->SetMediaTrackInfo_Value (home, "I_FOLDERDEPTH", hd); changed = true; }
+    if (std::abs (md - md0) > 1e-9) { api->SetMediaTrackInfo_Value (tr, "I_FOLDERDEPTH", md); changed = true; }
+    return changed;
+}
 
 // v1.18.137 : piste d'Octopus en dossier qui ne contient que sa piste MIDI (créée par Octopus) : les presets pré-chargés
 // restent possibles, leurs pistes viennent après ce dossier
