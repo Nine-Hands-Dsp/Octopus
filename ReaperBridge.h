@@ -118,6 +118,7 @@ private:
     void* midiCache = nullptr;
     void* midiTrackPtr();
     bool midiFolderOnly();
+    bool repairMidiFolder (void* tr);
     juce::String ownerOf (void* tr);                    // v1.18.135 : Octopus propriétaire d'une piste cachée
     std::set<juce::String> orphanSeen;
     void* slotTrack (int k);

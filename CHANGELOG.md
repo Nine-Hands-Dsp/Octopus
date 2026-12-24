@@ -1,5 +1,8 @@
 # Octopus — changelog
 
+## 1.18.138 (24 déc. 2026)
+- Dossier de la piste « Octopus MIDI » réparé automatiquement. Un clic sur le bouton dossier de REAPER (« Toggle track folder ») pouvait retirer la fin du dossier : toutes les pistes suivantes passaient dans le dossier d'Octopus, dont la sortie Master est coupée en mode presets pré-chargés, et plus aucune piste ne s'entendait. Octopus remet sa piste MIDI comme seule enfant et referme le dossier en moins d'une demi-seconde (aussi quand la piste d'Octopus n'est plus un dossier, et quand la piste MIDI est gardée sans contrôleur pour ses appuis). Pour montrer ou cacher la piste MIDI, utiliser le petit bouton de repli du dossier, pas le bouton « dossier ».
+
 ## 1.18.137 (24 déc. 2026)
 - Piste « Octopus MIDI » (contrôleur choisi dans MIDI > MIDI controller) : elle devient la piste enfant de la piste d'Octopus, juste sous elle, dans un dossier replié à sa création (masquée par défaut, il suffit de déplier le dossier pour la voir). Elle reste armée en permanence pour piloter Octopus en direct.
 - Quand la piste d'Octopus est armée, cette piste enregistre aussi les appuis du pédalier (CC du Chocolate, changements de preset) pendant la prise. À la relecture, ils sont renvoyés à Octopus aux mêmes instants : les effets tenus au pied (ex. Noize) et les changements de preset s'entendent comme pendant le jeu. Les appuis se retouchent dans l'éditeur MIDI de REAPER (lignes de CC). Piste d'Octopus non armée : écoute seule, rien n'est enregistré.
