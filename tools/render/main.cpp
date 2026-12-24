@@ -676,7 +676,7 @@ int main (int argc, char** argv)
     {   // v1.18.96 : planche des icônes des plugins NINE HANDS | DSP (nouvelles icônes pour ceux qui avaient la prise)
         const char* names[] = { "509", "Ampire", "Anode", "Arc", "Backdraft", "Chroma", "Coilmines", "CompMix", "Crycat", "Darkbass",
                                 "Doorn", "Echoflex", "Eight Echo", "Fantomine", "FM-9", "Fog Z", "FreakOut", "Freeze Shimmer", "Grinder",
-                                "Holyverb", "Impulse", "Lascaux", "LMix", "LoudMix", "MasterMix", "Ngate", "Omi", "Peachy", "Phase 90",
+                                "Holyverb", "Impulse", "Lascaux", "LMix", "LoudMix", "MasterMix", "Ngate", "Noize", "Omi", "Peachy", "Phase 90",
                                 "Pipeline", "PreMix", "QMix", "Ring Think", "Screamer", "Semitones", "Small Tone", "Space Sonar 209",
                                 "Spindeck", "Strong Pickle", "Synthetika", "Textural", "Timeless", "Tolana", "Wack'd", "Wharry" };
         const int n = (int) (sizeof (names) / sizeof (names[0])), cols = 5, cw = 300, rh = 64;

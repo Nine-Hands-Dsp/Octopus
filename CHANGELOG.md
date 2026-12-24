@@ -1,5 +1,8 @@
 # Octopus — changelog
 
+## 1.18.140 (24 déc. 2026)
+- Nouvelle tuile de Noize : le N de son logo, coupé en tranches décalées (à la place de l'onde en morceaux) ; quatre tranches en grand, trois en petit (listes, fenêtre réduite) pour rester lisible. Même couleur (famille Pitch).
+
 ## 1.18.139 (24 déc. 2026)
 - Fenêtre MIDI de REAPER : un objet de la piste « Octopus MIDI » s'ouvre directement sur les seules lignes CC du pédalier, en grand, cadrées sur les appuis (double-clic sur l'objet). Fait par Octopus lui-même : ni script, ni extension (SWS, js_ReaScriptAPI) nécessaires. Les hauteurs réglées à la main sont gardées, les objets des autres pistes et les prises en cours ne sont jamais touchés.
 - Noms des lignes CC écrits par Octopus : fonction apprise (Footswitch B, Bank up...), sinon footswitch lu dans les profils CubeSuite (« A short », « C held »...). Nouveau menu MIDI > « CC names in REAPER's MIDI editor » pour taper son propre nom (ex. C tenu · NOIZE), commun à tous les projets ; vide = nom automatique. Un nom tapé dans REAPER n'est pas remplacé. Noms éclaircis quand le thème les écrit en foncé sur foncé.

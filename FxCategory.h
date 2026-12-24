@@ -293,13 +293,28 @@ namespace FxCat
                     p.cubicTo (P (8.8f, 7.0f), P (9.2f, 5.6f), P (12.0f, 2.5f));
                     g.fillPath (p);
                     return;
-                case iconGlitch:        // Noize : onde coupée en tranches décalées, qui monte
-                    p.startNewSubPath (P (2.5f, 18.5f)); p.lineTo (P (5.0f, 12.5f)); p.lineTo (P (7.5f, 18.5f));
-                    p.startNewSubPath (P (8.5f, 14.5f)); p.lineTo (P (11.0f, 7.5f)); p.lineTo (P (13.5f, 14.5f));
-                    p.startNewSubPath (P (14.5f, 10.5f)); p.lineTo (P (18.0f, 2.5f)); p.lineTo (P (21.5f, 10.5f));
-                    g.strokePath (p, st);
-                    g.fillRect (R (11.5f, 18.0f, 6.0f, 1.7f)); g.fillRect (R (18.8f, 14.6f, 3.0f, 1.7f)); g.fillRect (R (3.0f, 6.0f, 4.0f, 1.7f));
+                case iconGlitch:        // Noize : le N du logo, coupé en tranches décalées
+                {
+                    struct Slice { float top, bottom, shift; };
+                    static const Slice four[]  = { { 2.6f, 7.4f, 0.0f }, { 8.2f, 11.6f, 1.9f }, { 12.4f, 15.8f, -1.9f }, { 16.6f, 21.4f, 0.0f } };
+                    static const Slice three[] = { { 2.6f, 8.2f, 0.0f }, { 9.2f, 14.8f, 2.4f }, { 15.8f, 21.4f, 0.0f } };
+                    // en petit (listes, fenêtre réduite), quatre tranches font un damier : trois suffisent et le N reste lisible
+                    const bool big = r.getWidth() * g.getInternalContext().getPhysicalPixelScaleFactor() >= 44.0f;
+                    const auto* sl = big ? four : three;
+                    for (int i = 0; i < (big ? 4 : 3); ++i)
+                    {
+                        const float d = sl[i].shift;
+                        Path q;
+                        q.startNewSubPath (P (3.0f + d, 21.4f)); q.lineTo (P (3.0f + d, 2.6f)); q.lineTo (P (7.0f + d, 2.6f)); q.lineTo (P (17.0f + d, 15.2f)); q.lineTo (P (17.0f + d, 2.6f));
+                        q.lineTo (P (21.0f + d, 2.6f)); q.lineTo (P (21.0f + d, 21.4f)); q.lineTo (P (17.0f + d, 21.4f)); q.lineTo (P (7.0f + d, 8.8f)); q.lineTo (P (7.0f + d, 21.4f));
+                        q.closeSubPath();
+                        Path band; band.addRectangle (Rectangle<float> (P (-2.0f, sl[i].top), P (26.0f, sl[i].bottom)));
+                        Graphics::ScopedSaveState ss (g);
+                        g.reduceClipRegion (band);
+                        g.fillPath (q);
+                    }
                     return;
+                }
                 default: break;
             }
         }
