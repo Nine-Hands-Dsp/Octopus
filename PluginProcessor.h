@@ -86,6 +86,8 @@ public:
 
 private:
     std::unique_ptr<ChainHost> host;
+    bool midiButtonDone = false;            // v1.18.139
+    int midiButtonTick = 0;
     ReaperBridge* bridge = nullptr;         // = host quand on tourne pour de vrai
     std::unique_ptr<OctopusEngine> engine;
     std::atomic<float>* tokenParam = nullptr;

@@ -23,6 +23,7 @@ namespace MenuStyle
     inline int iconFor (const String& t)
     {
         const auto s = t.toLowerCase();
+        if (s.startsWith ("cc names")) return icoPreset;              // v1.18.139 : noms des lignes CC
         if (s.startsWith ("chocolate")) return icoPedal;               // v1.18.132 : profils CubeSuite du pédalier
         if (s.startsWith ("save")) return icoSave;
         if (s.startsWith ("load")) return icoLoad;

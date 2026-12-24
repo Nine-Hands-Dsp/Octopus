@@ -1,5 +1,11 @@
 # Octopus — changelog
 
+## 1.18.139 (24 déc. 2026)
+- Fenêtre MIDI de REAPER : un objet de la piste « Octopus MIDI » s'ouvre directement sur les seules lignes CC du pédalier, en grand, cadrées sur les appuis (double-clic sur l'objet). Fait par Octopus lui-même : ni script, ni extension (SWS, js_ReaScriptAPI) nécessaires. Les hauteurs réglées à la main sont gardées, les objets des autres pistes et les prises en cours ne sont jamais touchés.
+- Noms des lignes CC écrits par Octopus : fonction apprise (Footswitch B, Bank up...), sinon footswitch lu dans les profils CubeSuite (« A short », « C held »...). Nouveau menu MIDI > « CC names in REAPER's MIDI editor » pour taper son propre nom (ex. C tenu · NOIZE), commun à tous les projets ; vide = nom automatique. Un nom tapé dans REAPER n'est pas remplacé. Noms éclaircis quand le thème les écrit en foncé sur foncé.
+- Bouton « Pédales » de la fenêtre MIDI installé par Octopus au premier lancement (script et icône compris, sans extension), à la fin de la barre d'outils ; il apparaît après un redémarrage de REAPER. Les boutons en place sont gardés (copie : reaper-menu.ini.before-octopus). Un bouton retiré n'est pas remis.
+- Premier lancement : si un seul pédalier connu (Chocolate) est branché et que rien n'a été choisi dans MIDI > MIDI controller, il est pris d'office.
+
 ## 1.18.138 (24 déc. 2026)
 - Dossier de la piste « Octopus MIDI » réparé automatiquement. Un clic sur le bouton dossier de REAPER (« Toggle track folder ») pouvait retirer la fin du dossier : toutes les pistes suivantes passaient dans le dossier d'Octopus, dont la sortie Master est coupée en mode presets pré-chargés, et plus aucune piste ne s'entendait. Octopus remet sa piste MIDI comme seule enfant et referme le dossier en moins d'une demi-seconde (aussi quand la piste d'Octopus n'est plus un dossier, et quand la piste MIDI est gardée sans contrôleur pour ses appuis). Pour montrer ou cacher la piste MIDI, utiliser le petit bouton de repli du dossier, pas le bouton « dossier ».
 

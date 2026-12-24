@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 #include <juce_core/juce_core.h>
 #include "ChainChunk.h"
 
@@ -121,6 +122,13 @@ public:
     // v1.18.137 : piste enfant de la piste d'Octopus (dossier replié) ; elle enregistre les appuis du pédalier quand la
     // piste d'Octopus est armée, et les rejoue à la relecture
     virtual juce::String midiTrack (const juce::String& /*device*/) { return {}; }
+    // v1.18.139 : noms des CC (numéro -> nom) écrits sur la piste MIDI ; force = remplace aussi un nom tapé dans REAPER
+    virtual void midiNames (const std::map<int, juce::String>& /*names*/, int /*force*/ = -1) {}
+    // v1.18.139 : fenêtre MIDI ouverte sur un objet de la piste MIDI -> seules les lignes CC du pédalier sont affichées
+    virtual void midiEditorSync() {}
+    // v1.18.139 : script et bouton « Pédales » de la fenêtre MIDI, installés une fois par REAPER ; message à afficher ou vide
+    struct MidiButton { juce::String script; juce::MemoryBlock icon100, icon150, icon200; };
+    virtual juce::String installMidiButton (const MidiButton&) { return {}; }
     virtual void cleanOrphans() {}                                          // v1.18.135 : pistes cachées d'un Octopus disparu
 
     // presets du plugin : probe = lire aussi les noms (REAPER ne donne que le nombre : chaque preset est chargé

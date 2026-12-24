@@ -74,6 +74,9 @@ public:
     juce::StringArray midiInputs() override;
     juce::String midiTrack (const juce::String& device) override;
     void cleanOrphans() override;
+    void midiNames (const std::map<int, juce::String>& names, int force = -1) override;
+    void midiEditorSync() override;
+    juce::String installMidiButton (const MidiButton& b) override;
 
 private:
     struct Api;                               // pointeurs vers les fonctions de l'API de REAPER
@@ -117,6 +120,10 @@ private:
     void deleteOwnTrack (void* tr);
     void* midiCache = nullptr;
     void* midiTrackPtr();
+    juce::String lanesItem;                             // v1.18.139 : objet MIDI déjà traité depuis son ouverture
+    void* lanesTake = nullptr;                          // v1.18.139 : prise de la fenêtre MIDI déjà traitée
+    int pedalCmd = 0;                                    // action du bouton « Pédales » (section fenêtre MIDI)
+    void setPedalButton (bool on);
     bool midiFolderOnly();
     bool repairMidiFolder (void* tr);
     juce::String ownerOf (void* tr);                    // v1.18.135 : Octopus propriétaire d'une piste cachée

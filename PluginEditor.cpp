@@ -158,7 +158,7 @@ public:
             headerNameEd.setColour (id, Colours::transparentBlack);
         headerNameEd.setBorder ({});
         headerNameEd.onReturnKey = [this] { commitHeaderName(); };
-        headerNameEd.onEscapeKey = [this] { headerRenaming = false; headerNameEd.setVisible (false); askRepaint (screenPx()); };
+        headerNameEd.onEscapeKey = [this] { headerRenaming = false; ccNaming = -1; headerNameEd.setVisible (false); askRepaint (screenPx()); };
         headerNameEd.onFocusLost = [this] { commitHeaderName(); };
         addChildComponent (headerNameEd);
 
@@ -414,6 +414,7 @@ private:
     double pendingToggleAt = 0.0;
     // navigateur
     TextEditor search, renameEd, presetNameEd, headerNameEd;
+    int ccNaming = -1;                     // v1.18.139 : CC dont on tape le nom à la place du nom du preset
     bool headerRenaming = false;           // nom du preset chargé en cours de saisie (clic sur le nom en haut)
     int chip = 0, listScroll = 0, insertPos = 0;
     float listPos = 0.0f;
@@ -535,6 +536,7 @@ private:
         presetEdIndex = -2;
         presetNameEd.setVisible (false);
         headerRenaming = false;
+        ccNaming = -1;
         headerNameEd.setVisible (false);
     }
 
@@ -547,10 +549,27 @@ private:
         if (cur < 0) { eng.say ("Load a preset (or SAVE the chain) to name it"); return; }
         headerRenaming = true;
         layoutEditors();
+        headerNameEd.setTextToShowWhenEmpty ("Preset name", kDim);
         headerNameEd.setText (eng.preset (cur).name, dontSendNotification);
         headerNameEd.setVisible (true);
         headerNameEd.grabKeyboardFocus();
         headerNameEd.selectAll();
+        askRepaint (screenPx());
+    }
+    // v1.18.139 : nom d'une ligne CC (fenêtre MIDI), tapé dans l'en-tête ; vide = nom automatique
+    void startCcNaming (int number)
+    {
+        const auto m = eng.ccNames();
+        const auto it = m.find (number);
+        ccNaming = number;
+        headerRenaming = true;
+        layoutEditors();
+        headerNameEd.setTextToShowWhenEmpty ("Name of CC " + String (number), kDim);
+        headerNameEd.setText (it != m.end() ? it->second : String(), dontSendNotification);
+        headerNameEd.setVisible (true);
+        headerNameEd.grabKeyboardFocus();
+        headerNameEd.selectAll();
+        eng.say ("CC " + String (number) + " : type its name, then Enter (empty = auto)", 12000.0);
         askRepaint (screenPx());
     }
     void commitHeaderName()
@@ -558,6 +577,7 @@ private:
         if (! headerRenaming) return;
         headerRenaming = false;
         headerNameEd.setVisible (false);
+        if (ccNaming >= 0) { const int c = ccNaming; ccNaming = -1; eng.nameCc (c, headerNameEd.getText()); askRepaint (screenPx()); return; }
         if (eng.current() >= 0) eng.rename (eng.current(), headerNameEd.getText());
         askRepaint (screenPx());
     }
@@ -4923,6 +4943,20 @@ private:
             if (curIn.isNotEmpty() && ! midiIns.contains (curIn)) ins.addItem (868, curIn + "  (not connected)", false, true);
             midi.addSubMenu ("MIDI controller : " + (curIn.isNotEmpty() ? curIn : String ("none")), ins, midiIns.size() > 0 || curIn.isNotEmpty());
         }
+        // v1.18.139 : noms des lignes CC de la fenêtre MIDI
+        {
+            PopupMenu nm;
+            const auto names = eng.ccNames();
+            const auto list = eng.knownCcs();
+            nm.addSectionHeader ("CC NAMES IN THE MIDI EDITOR");
+            for (int c : list)
+            {
+                const auto it = names.find (c);
+                nm.addItem (1000 + c, "CC " + String (c) + (it != names.end() ? "  :  " + it->second : String ("  :  no name")) + (c == eng.lastCc ? "   (last press)" : ""));
+            }
+            if (list.isEmpty()) nm.addItem (999, "Press a footswitch first", false);
+            midi.addSubMenu ("CC names in REAPER's MIDI editor", nm);
+        }
         // v1.18.132 : profils CubeSuite envoyés au pédalier Chocolate
         {
             PopupMenu choc, ports;
@@ -4972,6 +5006,12 @@ private:
         {
             OctoSettings::setText ("midiInput", r == 869 ? String() : midiIns[r - 870]);
             eng.syncMidiTrack (true);
+            return true;
+        }
+        if (r >= 1000 && r < 1120)
+        {
+            Component::SafePointer<PedalView> sp (this);                  // après la fermeture du menu (sinon il reprend le clavier)
+            Timer::callAfterDelay (60, [sp, r] { if (sp != nullptr) sp->startCcNaming (r - 1000); });
             return true;
         }
         if (r >= 700 && r < 760 && r - 700 < chocProfiles.size()) { loadChocolate (chocProfiles[r - 700]); return true; }
@@ -5427,6 +5467,7 @@ void OctopusEditor::showScreen (int which, int arg)
         case 13: view->recGlowPc = arg; view->askRepaint (view->screenPx()); break;   // rendus : glow de l'effet record
         case 14: view->recColourMenu(); break;
         case 21: if (arg != 0) view->startHeaderRename(); else view->headerNameEd.setVisible (false); break;   // rendus : renommer le preset (en-tête)
+        case 26: view->startCcNaming (arg); break;                      // rendus : nom d'un CC
         case 24: view->setGlow (arg, false); break;
         case 25: fillingHost = arg != 0; resized(); break;   // rendus : simule le plein écran   // rendus : Glow intensity des footswitchs
         case 23: view->firstRow = jlimit (0, view->maxFirstRow(), arg); view->askRepaint (view->screenPx()); break;   // rendus : page de la grille

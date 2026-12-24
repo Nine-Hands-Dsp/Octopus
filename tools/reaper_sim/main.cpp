@@ -8,6 +8,7 @@
 #include "FxCategory.h"
 #include "OctoSettings.h"
 #include "Routing.h"
+#include "PedalCc.h"
 #include <map>
 
 using juce::String;
@@ -35,6 +36,13 @@ struct FakeSend { FakeTrack* dest = nullptr; std::map<String, double> v; };
 struct FakeTrack { String name; std::vector<FakeFx> fx, rec; int recArm = 0, nchan = 2; std::map<String, double> info; std::vector<FakeSend> sends; std::map<String, String> ext; int items = 0; };
 static juce::File gResource;              // dossier de ressources de REAPER simulé (effets JS de routage)
 static int gPlayState = 0;
+struct FakeItem { FakeTrack* track = nullptr; String chunk, guid { "{ITEM-1}" }; int sets = 0, takeNo = 0; char takes[8] {}; };
+static FakeItem gItem;
+static void* gEdTake = nullptr; static int gEdOpen = 0, gToggle = -1, gNameSets = 0;
+static std::vector<int> gEdCmds;
+static juce::StringArray gMidiInputs { "FootCtrlPlus-bt", "Arturia KeyStep 37", "FootCtrlPlus" };
+static std::map<FakeTrack*, std::map<int, String>> gCcNames;
+static std::map<String, String> gExt;
 
 static std::vector<std::unique_ptr<FakeTrack>> gTracks;
 static FakeTrack* gParent = nullptr;
@@ -243,7 +251,7 @@ namespace api
     bool SetTrackSendInfo_Value (void* t, int, int i, const char* p, double x) { auto& v = T (t)->sends; if (i < 0 || i >= (int) v.size()) return false; v[(size_t) i].v[String (p)] = x; return true; }
     bool SetMediaTrackInfo_Value (void* t, const char* p, double v) { if (String (p) == "I_NCHAN") { T (t)->nchan = (int) v; return true; } if (String (p) == "I_RECARM") { T (t)->recArm = (int) v; return true; } T (t)->info[String (p)] = v; return true; }
     // v1.18.134 : entrées MIDI de REAPER, réceptions (catégorie -1)
-    int GetNumMIDIInputs() { return 3; }
+    int GetNumMIDIInputs() { return gMidiInputs.size(); }
     // v1.18.137 : objets des pistes (seulement leur nombre), valeurs des envois
     int CountTrackMediaItems (void* t) { return T (t)->items; }
     void* GetTrackMediaItem (void* t, int i) { return i >= 0 && i < T (t)->items ? (void*) ((char*) t + 1 + i) : nullptr; }
@@ -256,7 +264,7 @@ namespace api
         auto& v = T (t)->sends; if (i < 0 || i >= (int) v.size()) return 0.0;
         auto it = v[(size_t) i].v.find (String (p)); return it != v[(size_t) i].v.end() ? it->second : 0.0;
     }
-    bool GetMIDIInputName (int d, char* b, int sz) { static const char* n[] = { "FootCtrlPlus-bt", "Arturia KeyStep 37", "FootCtrlPlus" }; if (d < 0 || d > 2) return false; copyOut (n[d], b, sz); return true; }
+    bool GetMIDIInputName (int d, char* b, int sz) { if (d < 0 || d >= gMidiInputs.size()) return false; copyOut (gMidiInputs[d], b, sz); return true; }
     bool GetSetMediaTrackInfo_String (void* t, const char* p, char* s, bool set)
     {
         const String k (p);
@@ -270,10 +278,27 @@ namespace api
         if (set) T (t)->name = String::fromUTF8 (s); else copyOut (T (t)->name, s, 256);
         return true;
     }
+    // v1.18.139 : fenêtre MIDI, noms de CC, bouton
+    void* MIDIEditor_GetActive() { return gEdTake != nullptr ? (void*) &gEdOpen : nullptr; }
+    void* MIDIEditor_GetTake (void*) { return gEdTake; }
+    bool MIDIEditor_OnCommand (void*, int cmd) { gEdCmds.push_back (cmd); return true; }
+    void* GetMediaItemTake_Item (void* t) { return t == gEdTake ? &gItem : nullptr; }
+    void* GetMediaItem_Track (void*) { return gItem.track; }
+    bool GetSetMediaItemInfo_String (void*, const char* p, char* s, bool set) { if (set || String (p) != "GUID") return false; copyOut (gItem.guid, s, 128); return true; }
+    bool GetItemStateChunk (void*, char* b, int sz, bool) { copyOut (gItem.chunk, b, sz); return true; }
+    bool SetItemStateChunk (void*, const char* s, bool) { gItem.chunk = String::fromUTF8 (s); ++gItem.sets; gEdTake = gItem.takes + (++gItem.takeNo % 8); return true; }   // la prise change d'adresse
+    const char* GetTrackMIDINoteNameEx (void*, void* t, int p, int) { static std::string s; auto& m = gCcNames[T (t)]; auto it = m.find (p); if (it == m.end()) return nullptr; s = it->second.toStdString(); return s.c_str(); }
+    bool SetTrackMIDINoteNameEx (void*, void* t, int p, int, const char* n) { ++gNameSets; auto& m = gCcNames[T (t)]; const auto v = String::fromUTF8 (n); if (v.isEmpty()) m.erase (p); else m[p] = v; return true; }
+    int AddRemoveReaScript (bool, int section, const char* fn, bool) { return section == 32060 && juce::File (String::fromUTF8 (fn)).existsAsFile() ? 66211 : 0; }
+    const char* ReverseNamedCommandLookup (int c) { return c == 66211 ? "RS7d3c_test" : nullptr; }
+    const char* GetExtState (const char* s, const char* k) { static std::string v; v = gExt[String (s) + "/" + k].toStdString(); return v.c_str(); }
+    void SetExtState (const char* s, const char* k, const char* v, bool) { gExt[String (s) + "/" + k] = v; }
+    bool SetToggleCommandState (int, int, int st) { gToggle = st; return true; }
+    void RefreshToolbar2 (int, int) {}
     const char* GetResourcePath() { static std::string s; s = gResource.getFullPathName().toStdString(); return s.c_str(); }
     int GetPlayStateEx (void*) { return gPlayState; }
     bool GetTrackName (void* t, char* b, int sz) { copyOut (T (t)->name, b, sz); return true; }
-    bool ValidatePtr2 (void*, void* p, const char*) { for (auto& tr : gTracks) if (tr.get() == p) return true; return false; }
+    bool ValidatePtr2 (void*, void* p, const char*) { if (p != nullptr && p == gEdTake) return true; for (auto& tr : gTracks) if (tr.get() == p) return true; return false; }
     void Undo_BeginBlock2 (void*) { ++gUndoOpen; }
     void Undo_EndBlock2 (void*, const char*, int) { --gUndoOpen; ++gUndoBlocks; }
     void PreventUIRefresh (int c) { gRefresh += c; }
@@ -417,7 +442,9 @@ public:
             F(TrackFX_SetParamNormalized), F(TrackFX_AddByName), F(TrackFX_Delete), F(TrackFX_CopyToTrack), F(TrackFX_Show), F(GetTrackName),
             F(ValidatePtr2), F(Undo_BeginBlock2), F(Undo_EndBlock2), F(PreventUIRefresh), F(GetTrackStateChunk), F(SetTrackStateChunk),
             F(InsertTrackInProject), F(DeleteTrack), F(GetTrack), F(CountTracks), F(EnumInstalledFX), F(GetAppVersion), F(GetMediaTrackInfo_Value), F(GetPlayStateEx), F(SetMediaTrackInfo_Value), F(GetResourcePath), F(GetSetMediaTrackInfo_String),
-            F(CreateTrackSend), F(RemoveTrackSend), F(GetTrackNumSends), F(GetSetTrackSendInfo), F(SetTrackSendInfo_Value), F(GetNumMIDIInputs), F(GetMIDIInputName), F(CountTrackMediaItems), F(GetTrackMediaItem), F(DeleteTrackMediaItem), F(UpdateArrange), F(TrackList_AdjustWindows), F(GetTrackSendInfo_Value)
+            F(CreateTrackSend), F(RemoveTrackSend), F(GetTrackNumSends), F(GetSetTrackSendInfo), F(SetTrackSendInfo_Value), F(GetNumMIDIInputs), F(GetMIDIInputName), F(CountTrackMediaItems), F(GetTrackMediaItem), F(DeleteTrackMediaItem), F(UpdateArrange), F(TrackList_AdjustWindows), F(GetTrackSendInfo_Value),
+            F(MIDIEditor_GetActive), F(MIDIEditor_GetTake), F(MIDIEditor_OnCommand), F(GetMediaItemTake_Item), F(GetMediaItem_Track), F(GetSetMediaItemInfo_String), F(GetItemStateChunk), F(SetItemStateChunk),
+            F(GetTrackMIDINoteNameEx), F(SetTrackMIDINoteNameEx), F(AddRemoveReaScript), F(ReverseNamedCommandLookup), F(GetExtState), F(SetExtState), F(SetToggleCommandState), F(RefreshToolbar2)
             #undef F
         };
         auto it = m.find (name);
@@ -1307,6 +1334,125 @@ int main()
         check (find() == nullptr && tr.info["I_FOLDERDEPTH"] == 0.0, "aucun contrôleur, aucun appui : piste supprimée, dossier défait");
         for (size_t i = gTracks.size(); i-- > 0;) if (gTracks[i]->ext["nh_octopus_slot"].isNotEmpty()) gTracks.erase (gTracks.begin() + (long) i);
         tr.fx.clear(); tr.sends.clear(); tr.info.clear(); tr.recArm = 0;
+        gParent = nullptr;
+    }
+
+    // ---- v1.18.139 : fenêtre MIDI sur les seules lignes CC, noms des CC, bouton « Pédales », pédalier pris d'office
+    {
+        gParent = &tr;
+        tr.fx.clear(); tr.rec.clear(); tr.sends.clear(); tr.info.clear(); tr.recArm = 0;
+        auto o = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); o.token = &token; tr.fx.push_back (o);
+        ReaperBridge b6 ([&] { return token; });
+        b6.attach (&host);
+        b6.ready();
+        b6.midiTrack ("FootCtrlPlus-bt");
+        FakeTrack* mt = nullptr;
+        for (auto& t : gTracks) if (t->ext["nh_octopus_midi"] == o.guid) mt = t.get();
+        check (mt != nullptr, "fenêtre MIDI : piste MIDI en place");
+        const String ev ("E 1680 b0 1e 7f\nE 2031 b0 1e 00\nE 1917 b0 1f 7f\ne 1979 b0 1f 00\nE 11184 b0 7b 00\n");
+        const String head ("<ITEM\nPOSITION 0\nIGUID {ITEM-1}\n<SOURCE MIDI\nHASDATA 1 960 QN\n"), tail (">\n>\n");
+        const String cfg ("CFGEDITVIEW 0 0.024272 56 12 0 -1 0 0 0 0.5\nKEYSNAP 0\nCFGEDIT 1 1 0 1 0 0 1 1 1 1 1 0.25 2266 142 3692 949 0 0\n");
+        auto lanes = [] { juce::StringArray r; for (auto& l : juce::StringArray::fromLines (gItem.chunk)) if (l.startsWith ("VELLANE")) r.add (l); return r.joinIntoString ("|"); };
+        gItem = {}; gItem.track = mt; gItem.chunk = head + ev + tail;                    // tout juste enregistré : jamais ouvert
+        gEdTake = gItem.takes; gEdCmds.clear();
+        b6.midiEditorSync();
+        check (lanes() == "VELLANE 30 275 0 0 1|VELLANE 31 275 0 0 1" && gItem.sets == 1 && gEdCmds == std::vector<int> { 40466 } && gItem.chunk.endsWith ("0 0 1\n>\n>\n"),
+               "objet neuf ouvert : lignes CC 30 et 31 seulement (pas la 123) : " + lanes());
+        gItem.chunk = gItem.chunk.replace ("VELLANE 30 275 0 0 1\nVELLANE 31 275 0 0 1", "VELLANE -1 0 0 0 1"); gEdTake = gItem.takes + 5;   // fermées par le bouton
+        for (int i = 0; i < 5; ++i) b6.midiEditorSync();
+        check (gItem.sets == 1 && lanes() == "VELLANE -1 0 0 0 1", "lignes fermées par le bouton : Octopus ne les rouvre pas");
+        gEdTake = nullptr; b6.midiEditorSync();
+        gEdTake = gItem.takes; b6.midiEditorSync();
+        check (gItem.sets == 2 && lanes().startsWith ("VELLANE 30 "), "fenêtre MIDI rouverte : de nouveau les lignes CC");
+        gItem.chunk = head + ev + "VELLANE 30 90 0 0 1\nVELLANE 31 300 0 0 1\n" + cfg + tail; gEdTake = nullptr; b6.midiEditorSync(); gEdTake = gItem.takes; b6.midiEditorSync();
+        check (gItem.sets == 2, "hauteurs réglées à la main : gardées");
+        gItem.chunk = head + ev + "VELLANE -1 9 0 0 1\nVELLANE 7 40 0 0 1\n" + cfg + tail; gEdTake = nullptr; b6.midiEditorSync(); gEdTake = gItem.takes; b6.midiEditorSync();
+        check (lanes() == "VELLANE 30 328 0 0 1|VELLANE 31 328 0 0 1" && gItem.chunk.contains (cfg), "hauteur de la fenêtre lue dans l'objet, autres réglages intacts : " + lanes());
+        const int sets = gItem.sets;
+        gPlayState = 5; gItem.chunk = head + ev + tail; gEdTake = nullptr; b6.midiEditorSync(); gEdTake = gItem.takes; b6.midiEditorSync();
+        check (gItem.sets == sets, "enregistrement en cours : objet jamais touché");
+        gPlayState = 0; gItem.track = &tr; gEdTake = nullptr; b6.midiEditorSync(); gEdTake = gItem.takes; b6.midiEditorSync();
+        check (gItem.sets == sets, "objet MIDI d'une autre piste (batterie, clavier) : jamais touché");
+        gEdTake = nullptr; b6.midiEditorSync();
+
+        // noms
+        auto name = [&] (int cc) { auto& m = gCcNames[mt]; auto it = m.find (128 + cc); return it == m.end() ? String() : it->second; };
+        b6.midiNames ({ { 21, "Footswitch B" }, { 30, "C held" } });
+        check (name (21) == "Footswitch B" && name (30) == "C held", "noms des CC écrits sur la piste");
+        const int ns = gNameSets; b6.midiNames ({ { 21, "Footswitch B" }, { 30, "C held" } });
+        check (gNameSets == ns, "noms déjà bons : rien n'est réécrit");
+        b6.midiNames ({ { 21, "Bank up" }, { 30, "C held" } });
+        check (name (21) == "Bank up", "assignation changée : le nom suit");
+        gCcNames[mt][158] = "mon nom"; b6.midiNames ({ { 21, "Bank up" }, { 30, "C held" } });
+        check (name (30) == "mon nom", "nom tapé dans REAPER : gardé");
+        b6.midiNames ({ { 30, String::fromUTF8 ("C tenu \xc2\xb7 NOIZE") } }, 30);
+        check (name (30) == String::fromUTF8 ("C tenu \xc2\xb7 NOIZE") && name (21).isEmpty(), "nom tapé dans Octopus : remplace ; CC libéré : nom retiré");
+
+        // profils CubeSuite : positions relevées dans les vrais exports
+        {
+            juce::HeapBlock<juce::uint8> d ((size_t) Chocolate::kFileSize, true);
+            auto put = [&] (int at, std::initializer_list<int> v) { for (int x : v) d[at++] = (juce::uint8) x; };
+            put (93, { 4, 1, 0, 1, 0x14, 0x7f, 1, 0, 1, 0x14, 0 }); put (93 + 81, { 1, 0, 1, 0x18, 0x7f });
+            put (927, { 2, 1, 0, 1, 0x1e, 0x7f });                   put (1008, { 1, 0, 1, 0x1e, 0 });
+            PedalCc::Names n; PedalCc::fromProfile (d.get(), (size_t) Chocolate::kFileSize, n);
+            check (n.size() == 3 && n[20] == "A short" && n[24] == "A long" && n[30] == "C held", "profil CubeSuite : A short / A long / C held");
+            if (const auto real = juce::SystemStats::getEnvironmentVariable ("OCTO_FCP", {}); real.isNotEmpty())
+                for (auto& f : juce::StringArray::fromTokens (real, ";", ""))
+                {
+                    juce::MemoryBlock mb; juce::File (f).loadFileAsData (mb); PedalCc::Names r; PedalCc::fromProfile (mb.getData(), mb.getSize(), r);
+                    String t; for (auto& [c, v] : r) t << c << "=" << v << " ";
+                    std::printf ("  profil %s : %s\n", juce::File (f).getFileName().toRawUTF8(), t.toRawUTF8());
+                }
+        }
+
+        // bouton
+        const auto oldRes = gResource;
+        gResource = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("octo-reaper", {});
+        gResource.createDirectory();
+        const auto ini = gResource.getChildFile ("reaper-menu.ini"), lua = gResource.getChildFile ("Scripts/NINE HANDS/NH_Pedales_CC.lua");
+        ChainHost::MidiButton btn; btn.script = "-- test"; btn.icon100.append ("x", 1); btn.icon150.append ("x", 1); btn.icon200.append ("x", 1);
+        const auto m1 = b6.installMidiButton (btn);
+        auto t1 = ini.loadFileAsString();
+        check (m1.contains ("restart REAPER") && lua.existsAsFile() && gResource.getChildFile ("Data/toolbar_icons/200/nh_pedales_cc.png").existsAsFile()
+               && t1.contains ("[MIDI piano roll toolbar]\r\nicon_17=nh_pedales_cc.png\r\nitem_0=1005 ") && t1.contains ("item_16=40018 Dock editor\r\nitem_17=_RS7d3c_test "),
+               "REAPER jamais personnalisé : boutons d'origine + bouton Pédales");
+        ini.deleteFile();
+        check (b6.installMidiButton (btn).isEmpty() && ! ini.existsAsFile(), "bouton retiré par l'utilisateur : pas remis");
+        gExt.clear();
+        const String mine ("[Main toolbar]\nitem_0=1 a\n\n[MIDI piano roll toolbar]\ndefault=ab\nicon_1=drum.png\nitem_0=1005 Save\nitem_1=_abc Custom\n\n[Track control panel context]\nitem_0=-1\n");
+        ini.replaceWithText (mine, false, false, "\n");
+        b6.installMidiButton (btn);
+        t1 = ini.loadFileAsString();
+        check (t1.contains ("icon_1=drum.png\nicon_2=nh_pedales_cc.png\nitem_0=1005 Save\nitem_1=_abc Custom\nitem_2=_RS7d3c_test ") && t1.endsWith ("\n\n[Track control panel context]\nitem_0=-1\n")
+               && t1.startsWith ("[Main toolbar]\nitem_0=1 a\n\n") && gResource.getChildFile ("reaper-menu.ini.before-octopus").loadFileAsString() == mine,
+               "barre personnalisée : bouton ajouté à la fin, le reste intact, copie gardée");
+        gExt.clear();
+        check (b6.installMidiButton (btn).isEmpty() && ini.loadFileAsString() == t1, "bouton déjà là : pas de doublon");
+        gResource.deleteRecursively(); gResource = oldRes;
+
+        // pédalier pris d'office : trois entrées « FootCtrl » ici -> aucun choix à sa place
+        {
+            const auto f = OctoSettings::file(); const bool ex = f.existsAsFile(); const auto before2 = f.loadFileAsString();
+            f.deleteFile();
+            OctopusEngine e6 (b6); e6.refreshNow(); e6.syncMidiTrack (false);
+            check (! OctoSettings::hasText ("midiInput"), "plusieurs entrées du pédalier : Octopus ne choisit pas");
+            gMidiInputs = { "Arturia KeyStep 37", "FootCtrlPlus" };
+            OctopusEngine e7 (b6); e7.refreshNow(); e7.syncMidiTrack (false);
+            check (OctoSettings::text ("midiInput") == "FootCtrlPlus", "un seul pédalier branché, rien choisi : pris d'office");
+            OctoSettings::setText ("midiInput", {});
+            OctopusEngine e8 (b6); e8.refreshNow(); e8.syncMidiTrack (false);
+            check (OctoSettings::text ("midiInput").isEmpty(), "« None » choisi au menu : respecté");
+            PedalCc::setCustom (30, "Noize"); PedalCc::setCustom (31, " a=b ");
+            auto c = PedalCc::custom();
+            const bool okC = c.size() == 2 && c[30] == "Noize" && c[31] == "a=b";
+            PedalCc::setCustom (31, "");
+            check (okC && PedalCc::custom().size() == 1, "noms tapés : enregistrés dans les réglages communs, vide = effacé");
+            if (ex) f.replaceWithText (before2); else f.deleteFile();
+            gMidiInputs = { "FootCtrlPlus-bt", "Arturia KeyStep 37", "FootCtrlPlus" };
+        }
+        b6.midiTrack ({});
+        for (size_t i = gTracks.size(); i-- > 0;) if (gTracks[i]->ext["nh_octopus_slot"].isNotEmpty() || gTracks[i]->ext["nh_octopus_midi"].isNotEmpty()) gTracks.erase (gTracks.begin() + (long) i);
+        tr.fx.clear(); tr.sends.clear(); tr.info.clear();
         gParent = nullptr;
     }
 

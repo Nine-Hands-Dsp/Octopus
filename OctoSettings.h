@@ -33,6 +33,7 @@ namespace OctoSettings
         if (auto x = current()) return x->getStringAttribute (key);
         return {};
     }
+    inline bool hasText (const juce::String& key) { auto x = current(); return x != nullptr && x->hasAttribute (key); }
     inline void setText (const juce::String& key, const juce::String& v)
     {
         juce::XmlElement x ("OctopusSettings");

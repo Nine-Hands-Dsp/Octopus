@@ -9,24 +9,10 @@
 // Le port MIDI de sortie du pédalier est ouvert directement (il ne doit pas être activé en sortie dans REAPER) ;
 // son entrée l'est aussi si REAPER la laisse libre (accusés de réception), sinon les blocs partent à intervalle fixe.
 #include <juce_audio_devices/juce_audio_devices.h>
-#include "NineHandsFolder.h"
+#include "ChocolateProfiles.h"
 
 namespace Chocolate
 {
-    inline juce::File profileFolder()
-    {
-        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                   .getChildFile (nhd::folderName()).getChildFile ("Octopus").getChildFile ("Chocolate");
-    }
-    inline juce::Array<juce::File> profiles()
-    {
-        auto list = profileFolder().findChildFiles (juce::File::findFiles, false, "*.fcp");
-        struct ByName { static int compareElements (const juce::File& a, const juce::File& b) { return a.getFileName().compareNatural (b.getFileName()); } };
-        ByName cmp; list.sort (cmp);
-        return list;
-    }
-    constexpr int kFileSize = 23646;            // taille d'un export FootCtrlPlus de CubeSuite
-
     // ------------------------------------------------------------------ codage
     inline juce::MemoryBlock packet (juce::uint8 cmd, juce::uint32 addr, const juce::uint8* d, int n)
     {
@@ -71,12 +57,6 @@ namespace Chocolate
     }
 
     // ------------------------------------------------------------------ ports
-    inline bool looksLikePedal (const juce::String& name)
-    {
-        for (auto* k : { "footctrl", "chocolate", "m-vave", "mvave", "m vave", "cuvave", "cube" })
-            if (name.containsIgnoreCase (k)) return true;
-        return false;
-    }
     // port choisi (nom) ou, à défaut, le premier qui ressemble au pédalier
     inline juce::MidiDeviceInfo findOutput (const juce::String& wanted)
     {

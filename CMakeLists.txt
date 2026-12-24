@@ -6,7 +6,7 @@ if(APPLE)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "" FORCE)
 endif()
 
-project(WigaOctopus VERSION 1.18.138)
+project(WigaOctopus VERSION 1.18.139)
 
 include(FetchContent)
 FetchContent_Declare(JUCE
@@ -18,7 +18,8 @@ FetchContent_MakeAvailable(JUCE)
 # images and fonts are embedded into the plugin (no external file needed at runtime)
 juce_add_binary_data(OctopusAssets SOURCES
   background.png fs_off.png fs_on.png design/logo_octopus_blanc.png
-  fonts/Poppins-Regular.ttf fonts/Poppins-Medium.ttf fonts/Poppins-Bold.ttf fonts/IBMPlexMono-SemiBold.ttf)
+  fonts/Poppins-Regular.ttf fonts/Poppins-Medium.ttf fonts/Poppins-Bold.ttf fonts/IBMPlexMono-SemiBold.ttf
+  reaper/NH_Pedales_CC.lua reaper/nh_pedales_cc.png reaper/nh_pedales_cc_150.png reaper/nh_pedales_cc_200.png)
 
 # Octopus drives REAPER through its VST3 extension (IReaperHostApplication) : VST3 only
 juce_add_plugin(Octopus

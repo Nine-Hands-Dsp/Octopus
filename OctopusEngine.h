@@ -205,6 +205,10 @@ public:
     void paramInput (int target, float value);         // paramètre du plugin (automation / MIDI learn de REAPER)
     int learnTarget = -1;                               // en attente d'un CC
     void syncMidiTrack (bool announce);                 // v1.18.134 : piste cachée du contrôleur MIDI
+    void syncMidiNames (int force = -1);                // v1.18.139 : noms des lignes CC de la fenêtre MIDI
+    int namesAge = 0, profilesAge = 0;
+    std::map<int, juce::String> profileNames;           // footswitchs des profils CubeSuite (relus de temps en temps)
+    std::set<int> seenCc;
     juce::String midiWarn, midiDev;
     int settingsAge = 0;
     bool showMidi = false;                              // v1.18.131 : MIDI reçu affiché sur la ligne d'état (non enregistré)
@@ -212,6 +216,11 @@ public:
     bool latching (int t) const { return latch[(size_t) t]; }
     void setLatching (int t, bool on) { latch[(size_t) t] = on; changed(); }
     void clearCc (int t) { cc[(size_t) t] = -1; ccCh[(size_t) t] = 0; if (learnTarget == t) learnTarget = -1; say (targetName (t) + " : MIDI cleared"); changed(); }
+    // v1.18.139 : nom d'un CC (tapé > fonction apprise > footswitch du profil CubeSuite), CC connus ou reçus
+    std::map<int, juce::String> ccNames() const;
+    juce::Array<int> knownCcs() const;
+    void nameCc (int number, const juce::String& name);
+    int lastCc = -1;                                    // dernier CC reçu
     bool programChange = true;                          // Program Change 1..64 = presets 1A..16D
     void setProgramChange (bool on) { programChange = on; changed(); }
     void resetMidi();
