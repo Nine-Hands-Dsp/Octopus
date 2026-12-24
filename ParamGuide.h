@@ -107,6 +107,24 @@ namespace ParamGuide
         return t;
     }
 
+    // majuscule à chaque mot : « Bypass - BOW Footswitch » ; noms tout en capitales (REAPER), unités et « 4x » gardés
+    inline String title (const String& t)
+    {
+        static const StringArray always { "ms", "us", "dB", "dBu", "dB/oct", "kHz", "inf" };              // unités, partout
+        static const StringArray after { "s", "hz", "st", "oct", "mm", "cm", "bit", "bits", "cents", "semitones", "ips" };   // seulement après un nombre
+        auto words = StringArray::fromTokens (t, " ", "");
+        for (int w = 0; w < words.size(); ++w)
+        {
+            auto& word = words.getReference (w);
+            int i = 0;
+            while (i < word.length() && ! juce::CharacterFunctions::isLetterOrDigit (word[i])) ++i;       // « (nominal) »
+            if (i >= word.length() || ! juce::CharacterFunctions::isLowerCase (word[i]) || always.contains (word.substring (i))
+                || word.containsAnyOf ("0123456789") || (after.contains (word.substring (i)) && w > 0 && words[w - 1].containsAnyOf ("0123456789"))) continue;
+            word = word.substring (0, i) + String::charToString (juce::CharacterFunctions::toUpperCase (word[i])) + word.substring (i + 1);
+        }
+        return words.joinIntoString (" ");
+    }
+
     // ---------------------------------------------------------------- échelle d'un potard
     struct Scale
     {
@@ -183,13 +201,14 @@ namespace ParamGuide
                 else if (! describe (h, fx, it)) continue;
                 items.push_back (it);
             }
+            for (auto& it : items) it.name = title (it.name);
             arrange (h, fx);
             // même nom deux fois après nettoyage : on garde les noms complets
             for (size_t a = 0; a < main.size(); ++a)
                 for (size_t b = a + 1; b < main.size(); ++b)
                 {
                     auto &x = items[(size_t) main[a]], &y = items[(size_t) main[b]];
-                    if (x.name == y.name && ! x.raw.equalsIgnoreCase (y.raw)) { x.name = x.raw; y.name = y.raw; }
+                    if (x.name == y.name && ! x.raw.equalsIgnoreCase (y.raw)) { x.name = title (x.raw); y.name = title (y.raw); }
                 }
         }
 
@@ -292,8 +311,8 @@ namespace ParamGuide
         std::map<String, int> all;                                       // nom -> numéro du paramètre
         std::vector<std::pair<int, String>> flats;                       // réglages au texte constant : le plugin n'en a pas l'usage pour l'instant
 
-        static String dotted (const String& a, const String& b) { return a + String (juce::CharPointer_UTF8 (" \xc2\xb7 ")) + b; }
-        static String usedNote (bool on) { return on ? String (juce::CharPointer_UTF8 (" \xc2\xb7 used by Octopus")) : String(); }
+        static String dotted (const String& a, const String& b) { return a + " - " + b; }
+        static String usedNote (bool on) { return on ? String (" - Used by Octopus") : String(); }
 
         static void toggle (Item& it, bool inverted, const String& a, const String& b)     // deux positions, a à gauche
         {
@@ -324,7 +343,7 @@ namespace ParamGuide
         {
             if (t.equalsIgnoreCase ("false")) return "Off";
             if (t.equalsIgnoreCase ("true")) return "On";
-            return t;
+            return title (t);
         }
 
         // nom, explication, sorte de commande ; false : paramètre retiré du panneau
@@ -344,7 +363,6 @@ namespace ParamGuide
                 it.name = it.name.substring (0, open).trim();
                 if (it.hint.isEmpty() && in != "selector" && in != "switch") it.hint = in.substring (0, 1).toUpperCase() + in.substring (1);
             }
-            it.name = it.name.replace (" - ", String (juce::CharPointer_UTF8 (" \xc2\xb7 ")));
 
             const int steps = h.paramSteps (fx, it.param);
             if (steps > 16 && countsUp (h, fx, it.param)) {}             // -24 ... +24, canaux MIDI, tempo : un potard à pas entiers
@@ -528,7 +546,7 @@ namespace ParamGuide
                 units.addIfNotAlreadyThere (n.unit);
             }
             const auto t0 = textAt (h, fx, it.param, 0.0), t1 = textAt (h, fx, it.param, 1.0);
-            it.left = t0; it.right = t1;
+            it.left = shown (s, t0); it.right = shown (s, t1);
             if (ok >= Scale::N * 6 / 10 && last > first && units.size() <= 2)
             {
                 int up = 0, down = 0;
@@ -616,7 +634,7 @@ namespace ParamGuide
 
         static String shown (const Scale& s, const String& t)                              // 0..1 sans unité -> pourcentage
         {
-            if (! s.unit01 && ! s.unitSigned) return t;
+            if (! s.unit01 && ! s.unitSigned) return t.containsAnyOf ("0123456789") ? t : title (t);      // « Off The String », « Infinite »
             const auto n = parseNum (t);
             if (! n.ok) return t;
             const int p = juce::roundToInt (n.v * 100.0);

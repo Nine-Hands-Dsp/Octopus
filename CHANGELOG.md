@@ -1,5 +1,8 @@
 # Octopus — changelog
 
+## 1.18.142 (25 déc. 2026)
+- Panneau des réglages : majuscule à chaque mot dans les noms des réglages et de leurs positions (Bypass - BOW Footswitch, Bypass - Plug-in (VST3), True Bypass, 1/8 Triplet...). Les noms tout en capitales (REAPER, BOW, LFO) et les unités (ms, dB, Hz) ne changent pas.
+
 ## 1.18.141 (25 déc. 2026)
 - Panneau des réglages d'un effet (curseurs) refait et trié.
 - Retiré du panneau : les 2 080 « MIDI CC » que le format VST3 ajoute à chaque plugin (260 pages derrière le bouton MIDI), « Program » (la liste de presets, déjà dans PRESETS), « Delta » de REAPER (montré seulement s'il est resté allumé), les étalonnages internes, les réglages d'affichage, et ceux qui n'ont aucun effet dans l'état actuel (baffles de Darkbass éteints, bandes inutilisées de QMix, réglages absents d'une capture d'Ampire...) : ils apparaissent dès qu'ils servent.
