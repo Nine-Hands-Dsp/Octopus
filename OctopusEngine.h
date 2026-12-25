@@ -44,6 +44,7 @@ public:
         struct Scene { juce::String name; bool saved = false; juce::StringArray on; std::vector<SceneVal> vals; double level = 0.0; };
         std::array<Scene, kKeys> scenes;
         std::vector<SceneVal> sceneBase;    // projet ouvert sans la bibliothèque des presets : valeurs du preset pour les réglages des scènes
+        int mode = -1;                      // v1.19.1 : mode en cours au dernier SAVE (PRESET, STOMP, SCENE), -1 = enregistré avant la 1.19.1
         juce::StringArray loose;            // réglages des plugins dont l'état ne donne pas les potards (params vide)
     };
 
@@ -227,6 +228,7 @@ public:
     bool sceneSaved (int f) const { return cur >= 0 && juce::isPositiveAndBelow (f, kKeys) && (f == 0 ? preset (cur).saved : preset (cur).scenes[(size_t) f].saved); }
     juce::String sceneName (int f) const;               // nom à l'écran (« - » : vide)
     juce::String sceneOwnName (int f) const { return cur >= 0 && juce::isPositiveAndBelow (f, kKeys) ? preset (cur).scenes[(size_t) f].name : juce::String(); }
+    Mode savedMode (int idx) const;                     // v1.19.1 : mode dans lequel le preset a été enregistré (couleur des carrés dans BANKS)
     int  sceneCount (int idx) const;                    // 0 = aucune, sinon A comprise
     bool applyScene (int f);
     bool saveScene (int f);

@@ -1808,6 +1808,18 @@ int main()
                 // import : les scènes sont dans le fichier des banks
                 const auto bt = e.banksTree(); e.clear (A); e.replacePresets (bt);
                 check (e.sceneCount (A) == 3 && e.preset (A).scenes[1].name == "Refrain" && e.preset (A).scenes[1].vals.size() == 4, tag + "scènes écrites et relues dans le fichier des banks");
+                {   // v1.19.1 : mode du dernier SAVE (couleur des carrés de BANKS), gardé dans le fichier ; anciens presets : d'après leur contenu
+                    using E = OctopusEngine; const bool sceneOk = e.savedMode (A) == E::sceneMode;
+                    const auto keep = e.banksTree(); const auto was = e.mode(); const int F2 = 15 * E::kSlots + 5;
+                    e.setMode (E::stompMode); e.save (F2); const bool st = e.savedMode (F2) == E::stompMode;
+                    e.replacePresets (e.banksTree()); const bool kept = e.savedMode (F2) == E::stompMode && e.savedMode (A) == E::sceneMode;
+                    e.setMode (E::presetMode); e.save (F2); const bool pr = e.savedMode (F2) == E::presetMode;
+                    auto old = e.banksTree(); std::function<void (juce::ValueTree)> strip = [&] (juce::ValueTree v) { v.removeProperty ("savedMode", nullptr); for (auto c : v) strip (c); };
+                    strip (old); e.replacePresets (old);
+                    const bool guess = e.savedMode (A) == E::sceneMode && e.savedMode (F2) == (e.sceneCount (F2) > 0 ? E::sceneMode : ! e.preset (F2).stomp[0].isEmpty() || ! e.preset (F2).stomp[1].isEmpty() || ! e.preset (F2).stomp[2].isEmpty() || ! e.preset (F2).stomp[3].isEmpty() || ! e.preset (F2).stomp[4].isEmpty() || ! e.preset (F2).stomp[5].isEmpty() ? E::stompMode : E::presetMode);
+                    e.replacePresets (keep); e.setMode (was); ticks (10); e.load (A); ticks (100);
+                    check (sceneOk && st && kept && pr && guess, tag + "mode d'enregistrement : SCENE, STOMP, PRESET, relu dans le fichier, déduit pour un ancien preset (" + String ((int) sceneOk) + String ((int) st) + String ((int) kept) + String ((int) pr) + String ((int) guess) + ")");
+                }
             }
             if (pre) { e.setPreload (false); }
             check (names (tr).startsWith ("[OCTO] > ") && gUndoOpen == 0 && gRefresh == 0, tag + "fin : " + names (tr));

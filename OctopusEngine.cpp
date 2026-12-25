@@ -1207,6 +1207,7 @@ bool OctopusEngine::store (int idx, int keepScene)
     if (idx != from) { if (from >= 0 && fromScene == 0) p.scenes = presets[(size_t) from].scenes; else p.scenes = {}; }
     if (from >= 0 && keepScene == 0) p.level = juce::jlimit (-kMaxLevel, kMaxLevel, presets[(size_t) from].level + (fromScene > 0 ? presets[(size_t) from].scenes[(size_t) fromScene].level : 0.0));  // v1.19.0 : même niveau que ce qu'on entend
     p.exp = expPositions();
+    p.mode = keepScene > 0 ? (int) sceneMode : (int) md;
     p.entries.clear();
     for (auto& e : entries) p.entries.add (ChainChunk::forPreset (e));
     p.selfPos = selfPos;
@@ -1857,6 +1858,7 @@ juce::ValueTree OctopusEngine::presetToTree (const Preset& p, int idx, bool with
     if (! p.onStates.isEmpty()) t.setProperty ("on", p.onStates.joinIntoString (""), nullptr);          // emplacement vide qui a seulement une couleur
     if (p.colour != 0) t.setProperty ("colour", juce::String::toHexString ((int) p.colour), nullptr);
     if (p.semi >= 0) t.setProperty ("semi", p.semi, nullptr);
+    if (p.saved && p.mode >= 0) t.setProperty ("savedMode", p.mode, nullptr);                            // v1.19.1
     if (std::abs (p.level) >= 0.05) t.setProperty ("level", p.level, nullptr);                          // v1.19.0
     for (int f = 0; f < kKeys; ++f)
     {
@@ -1929,6 +1931,7 @@ OctopusEngine::Preset OctopusEngine::presetFromTree (const juce::ValueTree& t)
     p.sceneBase = sceneVals (t["sceneBase"].toString());
     if (t.hasProperty ("colour")) p.colour = (juce::uint32) t["colour"].toString().getHexValue64();
     p.semi = t.hasProperty ("semi") ? juce::jmax (-1, (int) t["semi"]) : -1;
+    p.mode = t.hasProperty ("savedMode") ? juce::jlimit (-1, (int) sceneMode, (int) t["savedMode"]) : -1;
     for (int f = 0; f < kKeys; ++f)
     {
         auto s = juce::StringArray::fromTokens (t["stomp" + juce::String (f)].toString(), ",", "");
@@ -3232,6 +3235,16 @@ juce::String OctopusEngine::sceneName (int f) const
     return n.isNotEmpty() ? n : f == 0 ? juce::String ("Preset sound") : "Scene " + juce::String::charToString ((juce::juce_wchar) ('A' + f));
 }
 
+// preset d'avant la 1.19.1 (mode inconnu) : d'après ce qu'il contient, scènes, sinon blocs attribués aux footswitchs
+OctopusEngine::Mode OctopusEngine::savedMode (int idx) const
+{
+    const auto& p = presets[(size_t) juce::jlimit (0, kPresets - 1, idx)];
+    if (p.mode >= 0) return (Mode) p.mode;
+    if (sceneCount (idx) > 0) return sceneMode;
+    for (auto& s : p.stomp) if (! s.isEmpty()) return stompMode;
+    return presetMode;
+}
+
 int OctopusEngine::sceneCount (int idx) const
 {
     int n = 0;
@@ -3428,6 +3441,7 @@ bool OctopusEngine::saveScene (int f)
     const double lv = sc > 0 && sc != f ? presets[(size_t) cur].scenes[(size_t) sc].level : s.level;       // même niveau que ce qu'on entend
     s = sceneFrom (live, boundGuids, s);
     s.saved = true;
+    presets[(size_t) cur].mode = (int) sceneMode;
     if (sc > 0) s.level = lv;
     sc = f;
     if (preload && preloadInit && cur / kSlots == slotBank) slotScene[cur % kSlots] = f;

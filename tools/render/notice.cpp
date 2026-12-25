@@ -45,7 +45,9 @@ int main (int argc, char** argv)
     const char* names[] = { "Clean Ambient", "Crunch", "Lead", "Doom Drop G", "Wah Funk" };
     e.setEnabled (idx ("Crycat"), false);
     for (int i = 0; i < 5; ++i) { e.save (i); e.rename (i, names[i]); }
-    for (int i : { 6, 7, 8, 12, 13, 14, 15 }) e.save (i);
+    for (int i : { 6, 7, 8, 12, 13, 14, 15 }) { e.setMode (i == 7 || i == 13 || i == 14 ? OctopusEngine::stompMode : OctopusEngine::presetMode); e.save (i); }
+    for (int i : { 1, 3 }) { e.setMode (OctopusEngine::stompMode); e.load (i); e.save (i); }
+    e.setMode (OctopusEngine::presetMode);
     e.setBankName (0, "Concert"); e.setBankName (1, "Studio"); e.setBankName (2, CharPointer_UTF8 ("R\xc3\xa9p\xc3\xa9tition"));
     e.setLevel (1, -3.5); e.setLevel (2, 2.0); e.setLevel (4, 1.5);
     e.load (0);

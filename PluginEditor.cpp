@@ -3853,18 +3853,22 @@ private:
         askRepaint (screenPx());
     }
 
-    // points sous le numéro de chaque bank : un par preset enregistré (dessinés après les cases, sinon cachés par elles)
+    // points sous le numéro de chaque bank : un par preset enregistré, de A à F, dans la couleur du mode où il a été
+    // enregistré (v1.19.1) : bleu PRESET, orange STOMP, vert SCENE (dessinés après les cases, sinon cachés par elles)
     void drawBankDots (Graphics& g)
     {
         for (int b = 0; b < OctopusEngine::kBanks; ++b)
         {
             // autant de points que de presets enregistrés dans la bank (aucun pour une bank vide), centrés
             const auto br = bankRect (b);
-            int n = 0;
-            for (int sl = 0; sl < OctopusEngine::kSlots; ++sl) n += eng.preset (b * OctopusEngine::kSlots + sl).saved ? 1 : 0;
-            g.setColour (eng.bank() == b ? kPresetLed.withAlpha (0.9f) : kDim.withAlpha (0.85f));
+            int n = 0, idx[OctopusEngine::kSlots] {};
+            for (int sl = 0; sl < OctopusEngine::kSlots; ++sl) if (const int i = b * OctopusEngine::kSlots + sl; eng.preset (i).saved) idx[n++] = i;
             for (int d = 0; d < n; ++d)
+            {
+                const auto m = eng.savedMode (idx[d]);
+                g.setColour (m == OctopusEngine::sceneMode ? kSceneGreen : m == OctopusEngine::stompMode ? kStompOrange : kPresetLed);
                 g.fillEllipse (S (Rectangle<float> (5.0f, 5.0f).withCentre ({ br.getCentreX() + 7.0f * ((float) d - (float) (n - 1) * 0.5f), br.getBottom() - 10.0f })));
+            }
         }
     }
 

@@ -109,6 +109,7 @@ def story():
         ["UNDO, REDO", "Annule ou refait un SAVE, PASTE, CLEAR, RENAME, un déplacement, IMPORT, MATCH LEVELS, ou une scène enregistrée, renommée ou effacée."],
         ["Glisser une carte", "Sur un autre preset : les deux s'échangent. Sur une bank : le preset va à la première place libre."],
         ["Nom de la bank", "Clic sur le nom, à côté de « BANK 01 », pour le changer. Il s'affiche aussi dans la case de la bank."],
+        ["Carrés d'une bank", "Un par preset enregistré, de A à F, dans la couleur du mode allumé au moment du SAVE : bleu PRESET, orange STOMP, vert SCENE."],
         ["COLOURS AND GLOW", "Couleur et halo de chaque footswitch en mode PRESET, et de l'accordeur."],
         ["EXPORT, IMPORT", "Écrit tous les presets dans un fichier .octobank, ou les remplace par ceux d'un fichier. Vos presets d'avant sont gardés dans le dossier Backups."],
         ["PROGRAM CHANGE", "Allume ou coupe le rappel des presets par Program Change."]], [40 * mm, W - 40 * mm]))

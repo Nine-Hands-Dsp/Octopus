@@ -1,5 +1,8 @@
 # Octopus — changelog
 
+## 1.19.1 (25 déc. 2026)
+- BANKS : les petits carrés de chaque bank montrent comment chaque preset a été enregistré : bleu en PRESET, orange en STOMP, vert en SCENE.
+
 ## 1.19.0 (25 déc. 2026)
 - SCENE : nouveau mode à côté de PRESET et STOMP. Un preset peut avoir jusqu'à 6 scènes (A à F) : blocs allumés ou éteints, réglages différents, niveau. On passe de l'une à l'autre au footswitch, sans rien recharger. La scène A est le son du preset ; un réglage corrigé dans A suit dans les autres scènes, sauf là où elles sont différentes.
 - SCENE : clic droit sur un footswitch pour enregistrer le son du moment dans une scène, la renommer, partir d'une autre scène, régler son niveau ou l'effacer. SAVE enregistre la scène en cours.
