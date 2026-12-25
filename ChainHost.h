@@ -118,7 +118,21 @@ public:
     virtual void slotsDrop() {}                                             // emplacements supprimés, retour à la piste d'Octopus
     virtual int  slotsPresent() { return 0; }                               // emplacements existants (bit k = emplacement k)
     virtual int  slotActive() const { return -1; }
+    virtual bool slotSwap (int /*a*/, int /*b*/) { return false; }          // v1.19.0 : deux presets échangent leur place
     virtual void slotSyncMix() {}                                           // v1.18.119 : fader / pan / mute de la piste d'Octopus recopiés
+
+    // v1.19.0 : niveau de sortie d'un preset : petit effet JS en fin de chaîne, jamais compté ni montré par les autres
+    // fonctions. slot = emplacement d'un preset pré-chargé, -1 = la chaîne en cours. Créé seulement s'il sert (≠ 0 dB).
+    virtual bool setLevel (int /*slot*/, double /*dB*/) { return false; }
+    virtual void dropHomeLevel() {}                                         // retiré de la piste d'Octopus (presets pré-chargés)
+    virtual bool meter (int /*session*/) { return false; }                  // sonie de la chaîne en cours : numéro nouveau = repart de zéro, 0 = arrêt
+    virtual bool loudness (double& /*lufs*/, double& /*seconds*/) { return false; }
+    // v1.19.0 : dernier réglage touché à la main dans REAPER, s'il est dans la chaîne en cours
+    virtual bool lastTouched (int& /*index*/, int& /*param*/) { return false; }
+    // v1.19.0 : tempo de REAPER (tap tempo)
+    virtual double tempo() { return 0.0; }
+    virtual bool setTempo (double /*bpm*/, bool /*undoPoint*/) { return false; }
+    virtual bool recording() { return false; }                              // REAPER enregistre (toutes pistes)
 
     // v1.18.134 : piste cachée qui reçoit le contrôleur MIDI choisi (pédalier) et l'envoie à la piste d'Octopus.
     // device vide : la piste est supprimée. Renvoie un avertissement à afficher, vide si tout va bien.
@@ -203,6 +217,17 @@ public:
     void showWindow (int i, bool show) override { if (ok (i)) chain.getReference (i).open = show; }
     void beginUndo() override {}
     void endUndo (const juce::String&) override {}
+
+    // v1.19.0 (simulation) : niveau, sonie, tempo, dernier réglage touché
+    std::map<int, double> levels; int meterOn = 0; double meterMs = 0.0, bpm = 120.0; bool rec = false; int touchIdx = -1, touchParam = -1;
+    std::function<double()> demoLoudness;
+    bool setLevel (int slot, double dB) override { levels[slot] = dB; return true; }
+    bool meter (int ses) override { meterOn = ses; meterMs = juce::Time::getMillisecondCounterHiRes(); return true; }
+    bool loudness (double& l, double& s) override { if (meterOn == 0) return false; s = (juce::Time::getMillisecondCounterHiRes() - meterMs) * 0.02; l = demoLoudness ? demoLoudness() : -20.0; return true; }
+    bool lastTouched (int& i, int& p) override { i = touchIdx; p = touchParam; return touchIdx >= 0; }
+    double tempo() override { return bpm; }
+    bool setTempo (double b, bool) override { bpm = b; return true; }
+    bool recording() override { return rec; }
 
     int channels = 2;
     void ensureChannels (int n) override { channels = juce::jmax (channels, n); }

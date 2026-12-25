@@ -21,7 +21,7 @@ namespace
 
     // ---- couleurs de l'écran
     const Colour kScrBg (0xff0a0c10), kScrPanel (0xff13161c), kScrPanel2 (0xff1a1e26), kLine (0xff59616e),
-                 kScreenBlack (0xff08090b), kText (0xffeef1f5), kDim (0xff8d96a4), kFaint (0xff3a414d), kAccent (0xff4fc3f7), kAmber (0xffffb547), kStompOrange (0xffff8c3a),
+                 kScreenBlack (0xff08090b), kText (0xffeef1f5), kDim (0xff8d96a4), kFaint (0xff3a414d), kAccent (0xff4fc3f7), kAmber (0xffffb547), kStompOrange (0xffff8c3a), kSceneGreen (0xff7ddc8a),
                  kPresetLed (0xff6fc8ff);
 
     // ---- écran : repère local (unités), origine = coin haut gauche de la vitre (1064 x 624)
@@ -145,16 +145,17 @@ namespace
     // ids des boutons de l'écran
     enum ButtonId
     {
-        bNone = 0, bBankPrev, bBankNext, bModePreset, bModeStomp, bSave, bBanks, bClose,
+        bNone = 0, bBankPrev, bBankNext, bModePreset, bModeStomp, bModeScene, bSave, bBanks, bClose,
         bParamOnOff, bParamWindow, bPagePrev, bPageNext, bExport, bImport, bPc, bReload,
         bAddPicked, bClearPicked, bParamMidi, bPresets, bTunerTunings, bPresetSave, bPresetRescan, bTunerMute, bTunerMode, bTunerExit, bChroma, bSemi, bInsertWhere, bStudio,
+        bUndo, bRedo, bMatch, bBankName, bExpDir,
         bChip = 100,                     // + catégorie du navigateur
         bSortAZ = 150, bSortType,        // tri du navigateur : A-Z / par type
         bBank = 200,                     // + numéro de bank
         bCard = 300,                     // + slot * 10 + action
         bFsColour = 450                  // + footswitch
     };
-    enum CardAction { cLoad, cSave, cRename, cCopy, cPaste, cClear, numCardActions };
+    enum CardAction { cLoad, cSave, cRename, cCopy, cPaste, cClear, numCardActions, cLess = 6, cLevel, cMore };      // v1.19.0 : niveau du preset
     const char* const kCardText[numCardActions] = { "LOAD", "SAVE", "RENAME", "COPY", "PASTE", "CLEAR" };
     const char* const kChips[] = { "All", "Favorites", "NINE HANDS | DSP", "VST3", "VST", "CLAP", "JS", "AU" };
     constexpr int kNumChips = 8;
@@ -198,7 +199,7 @@ public:
 
         styleEditor (renameEd, "Preset name");
         renameEd.onReturnKey = [this] { commitRename(); };
-        renameEd.onEscapeKey = [this] { renameSlot = -1; renameEd.setVisible (false); askRepaint (screenPx()); };
+        renameEd.onEscapeKey = [this] { renameSlot = -1; bankNaming = false; sceneNaming = -1; renameEd.setVisible (false); askRepaint (screenPx()); };
         renameEd.onFocusLost = [this] { commitRename(); };
         addChildComponent (renameEd);
 
@@ -524,6 +525,13 @@ private:
     bool drawnTuner = false;
     // banks
     int renameSlot = -1;
+    // v1.19.0 : BANKS : nom de la bank, presets déplacés à la souris
+    bool bankNaming = false, cardDragging = false;
+    int sceneNaming = -1;                                  // v1.19.0 : scène dont on tape le nom
+    int cardDown = -1, cardTarget = -1, bankOver = -1;      // presets (0-95), bank survolée
+    double bankOverMs = 0.0;
+    Point<float> cardDownPos, cardPos;
+    int expDrag = 0;                                        // borne de la pédale d'expression tirée : partLo / partHi
     std::unique_ptr<FileChooser> chooser;
 
     // ------------------------------------------------------------ repères
@@ -578,11 +586,12 @@ private:
         search.setBounds (S (kSearchR.withTrimmedLeft (40.0f).withTrimmedRight (8.0f)).toNearestInt());   // à droite de la loupe
         search.setFont (font (tfMedium, 17.0f));
         search.setIndents (0, jmax (0, roundToInt ((S (kSearchR.getHeight()) - h) * 0.5f) - 1));
-        if (renameSlot >= 0)
+        if (renameSlot >= 0 || bankNaming || sceneNaming >= 0)
         {
-            renameEd.setBounds (S (cardRect (renameSlot).withTrimmedLeft (80.0f).withWidth (250.0f).reduced (0.0f, 14.0f)).toNearestInt());
-            renameEd.setFont (font (tfMedium, 18.0f));
-            renameEd.setIndents (roundToInt (S (8.0f)), jmax (0, roundToInt ((S (36.0f) - h) * 0.5f) - 1));
+            renameEd.setBounds (S (sceneNaming >= 0 ? footerCell (sceneNaming).withTrimmedLeft (44.0f).withTrimmedRight (6.0f).withTrimmedTop (24.0f).withHeight (28.0f) : bankNaming ? kBankTitle.withTrimmedLeft (kBankNameX).withWidth (220.0f).reduced (0.0f, 2.0f)
+                                              : cardRect (renameSlot).withTrimmedLeft (74.0f).withWidth (168.0f).reduced (0.0f, 8.0f)).toNearestInt());
+            renameEd.setFont (bankNaming ? font (tfBold, 17.0f) : font (tfMedium, sceneNaming >= 0 ? 16.0f : 18.0f));
+            renameEd.setIndents (roundToInt (S (sceneNaming >= 0 ? 6.0f : 8.0f)), jmax (0, roundToInt ((S (sceneNaming >= 0 ? 28.0f : 36.0f) - h) * 0.5f) - 1));
         }
         {   // même police, même position que le nom affiché (drawText centredLeft dans headerNameRect)
             const auto nr = S (headerNameRect());
@@ -600,7 +609,7 @@ private:
     void hideEditors()
     {
         search.setVisible (false);
-        renameSlot = -1;
+        renameSlot = -1; bankNaming = false; sceneNaming = -1; cardDown = -1; cardDragging = false;
         renameEd.setVisible (false);
         presetEdIndex = -2;
         presetNameEd.setVisible (false);
@@ -1762,24 +1771,24 @@ private:
     Font tabFont() const  { return font (tfBold, 15.4f).withExtraKerningFactor (0.14f); }   // PRESET / STOMP / STUDIO / BANK
     Font iconFont() const { return font (tfBold, 15.4f).withExtraKerningFactor (0.1f); }    // SAVE / BANKS (avec icône)
     static constexpr float kIconW = 15.0f, kIconGap = 7.0f, kChevIn = 10.0f;               // chevron : 4 de large au centre de sa case de 24
-    struct HdrLayout { float gap, chromaX, sep1, prevX, textX, nextX, sep2, presetX, presetW, stompX, stompW, sepS, studioX, studioW, sep3, saveX, saveW, banksX, banksW; };
+    struct HdrLayout { float gap, chromaX, sep1, prevX, textX, nextX, sep2, presetX, presetW, stompX, stompW, sceneX, sceneW, sepS, studioX, studioW, sep3, saveX, saveW, banksX, banksW; };
     mutable HdrLayout hdrCache {};
     mutable float hdrCacheS = -1.0f;
     const HdrLayout& hdr() const
     {
         if (hdrCacheS == s) return hdrCache;
         HdrLayout h {};
-        const float tP = unitsOf (tabFont(), "PRESET"), tS = unitsOf (tabFont(), "STOMP"), tU = unitsOf (tabFont(), "STUDIO");
+        const float tP = unitsOf (tabFont(), "PRESET"), tS = unitsOf (tabFont(), "STOMP"), tC = unitsOf (tabFont(), "SCENE"), tU = unitsOf (tabFont(), "STUDIO");
         const float wSave = kIconW + kIconGap + unitsOf (iconFont(), "SAVE"), wBanks = kIconW + kIconGap + unitsOf (iconFont(), "BANKS");
         h.prevX = kSW * 0.5f - 65.0f; h.textX = h.prevX + 24.0f; h.nextX = h.textX + 82.0f;          // groupe de 24 + 82 + 24 centré
         const float l0 = h.nextX + 24.0f - kChevIn;                                                 // bord droit du chevron >
         const float r0 = kSW - kHdrGap - 41.0f + wBanks * 0.5f;                                     // bord droit de BANKS (inchangé)
-        h.gap = jmax (8.0f, (r0 - l0 - (3.0f + tP + tS + tU + wSave + wBanks)) / 8.0f);
+        h.gap = jmax (8.0f, (r0 - l0 - (3.0f + tP + tS + tC + tU + wSave + wBanks)) / 9.0f);      // v1.19.0 : SCENE
         float x = l0 + h.gap;
         auto put = [&] (float w, float& at) { at = x; x += w + h.gap; };
-        put (1.0f, h.sep2); put (tP, h.presetX); put (tS, h.stompX); put (1.0f, h.sepS); put (tU, h.studioX); put (1.0f, h.sep3);
+        put (1.0f, h.sep2); put (tP, h.presetX); put (tS, h.stompX); put (tC, h.sceneX); put (1.0f, h.sepS); put (tU, h.studioX); put (1.0f, h.sep3);
         put (wSave, h.saveX); put (wBanks, h.banksX);
-        h.presetW = tP; h.stompW = tS; h.studioW = tU; h.saveW = wSave; h.banksW = wBanks;
+        h.presetW = tP; h.stompW = tS; h.sceneW = tC; h.studioW = tU; h.saveW = wSave; h.banksW = wBanks;
         h.sep1 = h.prevX + kChevIn - h.gap - 1.0f;
         // v1.18.123 : bord de l'anneau à l'écart G du séparateur, comme PRESET de l'autre côté de la bank (flèches à sa gauche)
         h.chromaX = h.sep1 - h.gap - 0.65f - 42.0f;                                                 // anneau : centre à 12 du bord droit, rayon 11,6 + trait 2,1
@@ -1795,6 +1804,7 @@ private:
         v.push_back ({ { h.nextX, kHdrY, 24.0f, 36.0f }, bBankNext, ">" });
         v.push_back ({ { h.presetX - pad, kHdrY, h.presetW + 2.0f * pad, 36.0f }, bModePreset, "PRESET", eng.mode() == OctopusEngine::presetMode });
         v.push_back ({ { h.stompX - pad, kHdrY, h.stompW + 2.0f * pad, 36.0f }, bModeStomp, "STOMP", eng.mode() == OctopusEngine::stompMode });
+        v.push_back ({ { h.sceneX - pad, kHdrY, h.sceneW + 2.0f * pad, 36.0f }, bModeScene, "SCENE", eng.mode() == OctopusEngine::sceneMode });
         // STUDIO : changement de preset classique (la chaîne du preset rechargée sur la piste) ; éteint = presets pré-chargés
         v.push_back ({ { h.studioX - pad, kHdrY, h.studioW + 2.0f * pad, 36.0f }, bStudio, "STUDIO", ! eng.preloadOn(), eng.isReady() });
         v.push_back ({ { h.saveX - pad, kHdrY, h.saveW + 2.0f * pad, 36.0f }, bSave, "SAVE", false, eng.isReady() });
@@ -1804,6 +1814,14 @@ private:
 
     // grille des banks : même hauteur totale que les 6 lignes de presets (134 -> 458) et même écart (6) entre les cases
     Rectangle<float> bankRect (int b) const { return { 16.0f + 81.5f * (float) (b % 4), 134.0f + 82.5f * (float) (b / 4), 75.5f, 76.5f }; }
+    static inline const Rectangle<float> kBankTitle { 356.0f, 84.0f, 330.0f, 36.0f };      // « BANK 01  nom »
+    static constexpr float kBankNameX = 86.0f;
+    static Rectangle<float> levelZone (Rectangle<float> card, int part)                      // 0 = « - », 1 = valeur, 2 = « + »
+    {
+        const float x = card.getX() + 244.0f;
+        return part == 0 ? Rectangle<float> (x, card.getY() + 7.5f, 24.0f, 34.0f) : part == 1 ? Rectangle<float> (x + 24.0f, card.getY() + 7.5f, 58.0f, 34.0f)
+                                                                                 : Rectangle<float> (x + 82.0f, card.getY() + 7.5f, 24.0f, 34.0f);
+    }
     static Rectangle<float> colourBtnRect (int f) { return { 356.0f + 100.0f * (float) f, 480.0f, 92.0f, 44.0f }; }   // A-F, TUNER
     Rectangle<float> cardRect (int slot) const { return { 356.0f, 134.0f + 55.0f * (float) slot, 692.0f, 49.0f }; }   // 6 presets A-F
 
@@ -1864,23 +1882,35 @@ private:
                 const auto c = cardRect (sl);
                 const int idx = eng.bank() * OctopusEngine::kSlots + sl;
                 const bool saved = eng.preset (idx).saved;
-                float x = c.getRight() - 8.0f;
+                float x = c.getRight() - 4.0f;
+                if (saved)                                                  // v1.19.0 : niveau de sortie
+                {
+                    v.push_back ({ levelZone (c, 0), bCard + sl * 10 + cLess, "-", false, eng.level (idx) > -OctopusEngine::kMaxLevel });
+                    v.push_back ({ levelZone (c, 1), bCard + sl * 10 + cLevel, levelText (eng.level (idx)), std::abs (eng.level (idx)) > 0.01 });
+                    v.push_back ({ levelZone (c, 2), bCard + sl * 10 + cMore, "+", false, eng.level (idx) < OctopusEngine::kMaxLevel });
+                }
                 for (int a = numCardActions; --a >= 0;)
                 {
-                    const float w = a == cRename ? 84.0f : 64.0f;
+                    const float w = a == cRename ? 70.0f : a == cPaste || a == cClear ? 54.0f : 49.0f;
                     x -= w;
                     bool en = true;
                     if (a == cLoad || a == cRename || a == cCopy || a == cClear) en = saved;
                     if (a == cSave) en = eng.isReady();
                     if (a == cPaste) en = eng.canPaste();
-                    v.push_back ({ { x, c.getY() + 7.5f, w - 6.0f, 34.0f }, bCard + sl * 10 + a, kCardText[a], false, en });
+                    v.push_back ({ { x, c.getY() + 7.5f, w, 34.0f }, bCard + sl * 10 + a, kCardText[a], false, en });
                 }
             }
             for (int f = 0; f <= OctopusEngine::kFs; ++f)                  // A-F + symbole de l'accordeur
                 v.push_back ({ colourBtnRect (f), bFsColour + f, f < OctopusEngine::kFs ? fsLetter (f) : String ("TUNER") });
-            v.push_back ({ { 16.0f, 560.0f, 156.0f, 44.0f }, bExport, "EXPORT..." });
-            v.push_back ({ { 180.0f, 560.0f, 156.0f, 44.0f }, bImport, "IMPORT..." });
-            v.push_back ({ { 356.0f, 560.0f, 400.0f, 44.0f }, bPc, String ("PROGRAM CHANGE = PRESETS : ") + (eng.programChange ? "ON" : "OFF"), eng.programChange });
+            v.push_back ({ { 4.0f, 564.0f, 82.0f, 36.0f }, bExport, "EXPORT..." });
+            v.push_back ({ { 98.0f, 564.0f, 82.0f, 36.0f }, bImport, "IMPORT..." });
+            v.push_back ({ { 356.0f, 564.0f, 190.0f, 36.0f }, bPc, String ("PROGRAM CHANGE : ") + (eng.programChange ? "ON" : "OFF"), eng.programChange });
+            // v1.19.0 : sens de la pédale d'expression, gardé pour toutes les sessions et toutes les pédales
+            v.push_back ({ { 562.0f, 564.0f, 256.0f, 36.0f }, bExpDir, String ("EXPRESSION PEDAL : ") + (eng.expInverted() ? "INVERTED" : "NORMAL"), eng.expInverted() });
+            v.push_back ({ kBankTitle, bBankName, {} });
+            v.push_back ({ { 716.0f, 84.0f, 140.0f, 36.0f }, bMatch, eng.matching() ? String ("STOP") : String ("MATCH LEVELS"), eng.matching(), eng.isReady() });
+            v.push_back ({ { 872.0f, 84.0f, 58.0f, 36.0f }, bUndo, "UNDO", false, eng.canUndo() && ! eng.matching() });
+            v.push_back ({ { 934.0f, 84.0f, 58.0f, 36.0f }, bRedo, "REDO", false, eng.canRedo() && ! eng.matching() });
         }
         return v;
     }
@@ -1897,6 +1927,23 @@ private:
             for (auto& b : overlayButtons()) if (b.enabled && b.r.contains (p)) return b.id;
         for (auto& b : headerButtons()) if (b.enabled && b.r.contains (p)) return b.id;
         return bNone;
+    }
+
+    static String levelText (double dB) { return (dB > 0.04 ? "+" : "") + String (std::abs (dB) < 0.05 ? 0.0 : dB, 1) + " dB"; }
+
+    // v1.19.0 : boutons sans cadre (BANKS, panneau des réglages) : texte seul, fond doux au survol, bleu quand c'est actif
+    void drawFlatButton (Graphics& g, const Btn& b, float textSize = 15.0f, Justification just = Justification::centred)
+    {
+        const auto rr = S (b.r);
+        const bool hov = hoverBtn == b.id && b.enabled;
+        if (hov || b.active)
+        {
+            g.setColour (hov ? Colours::white.withAlpha (0.07f) : kAccent.withAlpha (0.10f));
+            g.fillRoundedRectangle (rr, S (7.0f));
+        }
+        g.setFont (font (tfBold, textSize));
+        g.setColour (! b.enabled ? kFaint : b.active ? kAccent : hov ? kText : kText.withAlpha (0.78f));
+        g.drawText (b.text, rr, just, false);
     }
 
     void drawButton (Graphics& g, const Btn& b, float textSize = 15.0f)
@@ -2002,12 +2049,14 @@ private:
 
         const auto msg = eng.message();
         String sub = eng.trackName().isNotEmpty() ? eng.trackName() : eng.statusText();
+        const bool inScene = msg.isEmpty() && cur >= 0 && (eng.scene() > 0 || (eng.mode() == OctopusEngine::sceneMode && eng.sceneCount (cur) > 0));
+        if (inScene) sub = "Scene " + fsLetter (eng.scene()) + "  " + eng.sceneName (eng.scene());          // v1.19.0
         if (msg.isNotEmpty()) sub = msg;
         const auto subR = S (Rectangle<float> (kNameX, kHeaderH * 0.5f + 1.0f, headerNameRect().getWidth(), 20.0f));
         // v1.18.145 : un message long est écrit un peu plus petit (75 % au moins) avant d'être coupé
         const float wide = GlyphArrangement::getStringWidth (font (tfRegular, 15.0f), sub);
         g.setFont (font (tfRegular, 15.0f * jlimit (0.75f, 1.0f, subR.getWidth() / jmax (1.0f, wide + 1.0f))));
-        g.setColour (msg.isNotEmpty() ? kAccent : kDim);
+        g.setColour (msg.isNotEmpty() ? kAccent : inScene ? kSceneGreen : kDim);
         g.drawText (sub, subR, Justification::centredLeft, true);
     }
 
@@ -2028,9 +2077,9 @@ private:
             g.strokePath (p, PathStrokeType (S (1.7f), PathStrokeType::curved, PathStrokeType::rounded));
             return;
         }
-        if (b.id == bModePreset || b.id == bModeStomp || b.id == bStudio)
+        if (b.id == bModePreset || b.id == bModeStomp || b.id == bModeScene || b.id == bStudio)
         {
-            const auto acc = b.id == bModeStomp ? kStompOrange : kAccent;
+            const auto acc = b.id == bModeStomp ? kStompOrange : b.id == bModeScene ? kSceneGreen : kAccent;
             const auto f = font (tfBold, 15.4f).withExtraKerningFactor (0.14f);
             g.setFont (f);                                                          // actif : écrit en bleu (PRESET) ou en orange (STOMP)
             g.setColour (b.active ? acc : (hov ? kText.withAlpha (0.85f) : kDim));
@@ -2091,7 +2140,7 @@ private:
             const auto c = S (cell);
             const bool lit = eng.fsLit (f);
             const int kind = eng.fsKind (f);
-            const auto col = inPresetMode ? Colour (eng.presetColour (eng.bank() * OctopusEngine::kSlots + f)) : (kind >= 0 ? FxCat::colour (kind) : kDim);
+            const auto col = eng.mode() == OctopusEngine::sceneMode ? kSceneGreen : inPresetMode ? Colour (eng.presetColour (eng.bank() * OctopusEngine::kSlots + f)) : (kind >= 0 ? FxCat::colour (kind) : eng.isAssigned (f, "tap") ? kAccent : kDim);      // v1.19.0 : tap tempo
             const bool hov = hoverFooter == f;
             g.setColour (lit ? col.withAlpha (0.16f) : (hov ? kScrPanel2.brighter (0.1f) : kScrPanel));
             g.fillRoundedRectangle (c, S (9.0f));
@@ -2109,7 +2158,8 @@ private:
             g.drawText (eng.fsTitle (f), S (Rectangle<float> (cell.getX() + 50.0f, cell.getY() + 8.0f, cell.getWidth() - 54.0f, 18.0f)), Justification::centredLeft, true);
             g.setFont (font (tfMedium, 16.0f));
             g.setColour (lit ? kText : kText.withAlpha (0.75f));
-            g.drawText (eng.fsText (f), S (Rectangle<float> (cell.getX() + 50.0f, cell.getY() + 28.0f, cell.getWidth() - 54.0f, 24.0f)), Justification::centredLeft, true);
+            if (f != sceneNaming)
+                g.drawText (eng.fsText (f), S (Rectangle<float> (cell.getX() + 50.0f, cell.getY() + 28.0f, cell.getWidth() - 54.0f, 24.0f)), Justification::centredLeft, true);
         }
     }
 
@@ -2269,12 +2319,38 @@ private:
                 g.fillPath (head);
                 continue;
             }
-            if (! colourBtn) drawButton (g, b, b.id == bClose ? 18.0f : 15.0f);
+            const bool flat = overlay == Overlay::banks || overlay == Overlay::params;
+            if (flat && b.id == bBankName) { drawBankTitle (g, b.r); continue; }
+            if (flat && b.id >= bCard && b.id < bCard + 100 && (b.id - bCard) % 10 >= cLess)       // niveau du preset
+            {
+                const int a = (b.id - bCard) % 10;
+                if (a == cLevel)
+                {
+                    g.setFont (font (tfMedium, 15.0f));
+                    g.setColour (b.active ? kAccent : (hoverBtn == b.id ? kText : kDim));
+                    g.drawText (b.text, S (b.r), Justification::centred, false);
+                }
+                else                                                                              // même dessin que « - » et « + » des réglages
+                {
+                    g.setColour (! b.enabled ? kFaint : hoverBtn == b.id ? kText : kDim);
+                    const auto m = S (b.r).getCentre();
+                    const float l = S (5.5f), t = S (2.0f);
+                    g.fillRoundedRectangle (Rectangle<float> (2.0f * l, t).withCentre (m), t * 0.5f);
+                    if (a == cMore) g.fillRoundedRectangle (Rectangle<float> (t, 2.0f * l).withCentre (m), t * 0.5f);
+                }
+                continue;
+            }
+            if (flat && ! colourBtn)
+            {
+                if (b.id >= bBank && b.id < bBank + OctopusEngine::kBanks) { drawBankTile (g, b); continue; }
+                drawFlatButton (g, b, b.id == bClose ? 18.0f : 15.0f);
+            }
+            else if (! colourBtn) drawButton (g, b, b.id == bClose ? 18.0f : 15.0f);
             else                                                   // pastille à gauche, nom centré dans la place qui reste
             {
                 const bool tuner = b.id == bFsColour + OctopusEngine::kFs;
                 auto bb = b; bb.text = {};
-                drawButton (g, bb);
+                drawFlatButton (g, bb);
                 const auto f = font (tfBold, 15.0f);
                 g.setFont (f);
                 g.setColour (kText.withAlpha (0.85f));
@@ -2303,6 +2379,7 @@ private:
             g.setFont (font (tfBold, 15.0f));
             g.setColour (kDim);
             g.drawText ("COLOURS AND GLOW (PRESET MODE)", S (Rectangle<float> (16.0f, 480.0f, bankRect (3).getRight() - 16.0f, 44.0f)), Justification::centredRight);
+            drawCardDrag (g);
         }
     }
 
@@ -2939,7 +3016,7 @@ private:
     }
     // case d'un réglage : nom et valeur, explication, commande (v1.18.141 : un peu plus haute, l'écran avait la place)
     Rectangle<float> paramCell (int k) const { return { 16.0f + 520.0f * (float) (k % 2), 132.0f + 121.0f * (float) (k / 2), 512.0f, 113.0f }; }
-    enum ParamPart { partNone, partLess, partMore, partBar };
+    enum ParamPart { partNone, partLess, partMore, partBar, partLo, partHi };
     static constexpr int kMaxSegments = 12;                // au-delà, un sélecteur est une barre à crans avec « - » et « + »
     static bool hasSegments (const ParamGuide::Item& it) { return it.kind == ParamGuide::Kind::push || (it.kind == ParamGuide::Kind::choice && (int) it.pos.size() <= kMaxSegments); }
     Rectangle<float> paramBar (int k) const
@@ -2960,6 +3037,12 @@ private:
         if (hasSegments (itemOf (k))) return bar.expanded (6.0f, 9.0f).contains (p) ? partBar : partNone;
         if (paramStepRect (k, false).contains (p)) return partLess;
         if (paramStepRect (k, true).contains (p)) return partMore;
+        if (const auto* l = expLinkOf (k))                                                    // bornes de la pédale, au-dessus de la barre
+        {
+            const float xl = bar.getX() + bar.getWidth() * l->lo, xh = bar.getX() + bar.getWidth() * l->hi;
+            if (p.y < bar.getY() + 1.0f && p.y > bar.getY() - 17.0f && jmin (std::abs (p.x - xl), std::abs (p.x - xh)) < 13.0f)
+                return std::abs (p.x - xl) < std::abs (p.x - xh) || (xl == xh && p.x < xl) ? partLo : partHi;
+        }
         return bar.expanded (4.0f, 14.0f).contains (p) ? partBar : partNone;
     }
     int paramHoverPart (int k, Point<float> p) const                 // sélecteur : 10 x (rang + 1) de la case survolée en plus
@@ -3007,7 +3090,9 @@ private:
             guide.ensure (h, i, it);
             const double v = h.getParam (i, it.param);
             ParamView pv { list[(size_t) idx], guide.text (h, i, it, v), v };
-            const String one = it.name + "\n" + pv.text + "\n" + String (pv.value, 4) + "\n" + String ((int) it.pos.size());
+            const auto* xl = eng.expOf (paramGuid, it.param);
+            const String one = (xl != nullptr ? String (xl->cc) + "/" + String (xl->lo, 4) + "/" + String (xl->hi, 4) : eng.learningExp (paramGuid, it.param) ? String ("L") : String())
+                               + "\n" + it.name + "\n" + pv.text + "\n" + String (pv.value, 4) + "\n" + String ((int) it.pos.size());
             if (one != drawnCells[k]) { drawnCells[k] = one; changed |= 1u << k; }
             sig << one << "|";
             params.add (pv);
@@ -3021,6 +3106,77 @@ private:
         return true;
     }
 
+    // ---- v1.19.0 : pédale d'expression sur un potard de l'écran
+    const OctopusEngine::ExpLink* expLinkOf (int k) const
+    {
+        return isPositiveAndBelow (k, params.size()) && ! hasSegments (itemOf (k)) ? eng.expOf (paramGuid, itemOf (k).param) : nullptr;
+    }
+    String expText (int k, const OctopusEngine::ExpLink& l)
+    {
+        const int i = paramFxIndex();
+        const String dot (CharPointer_UTF8 (" \xc2\xb7 "));
+        if (i < 0) return {};
+        return "Expression pedal" + dot + "CC " + String (l.cc) + dot + guide.text (eng.chainHost(), i, itemOf (k), l.lo) + String (CharPointer_UTF8 (" \xe2\x86\x92 ")) + guide.text (eng.chainHost(), i, itemOf (k), l.hi);
+    }
+    // borne tirée : le réglage la suit, pour l'entendre
+    void dragExp (int k, Point<float> p)
+    {
+        const auto* l = expLinkOf (k);
+        const int i = paramFxIndex();
+        if (l == nullptr || i < 0) return;
+        const auto bar = paramBar (k);
+        const float v = (float) guide.snap (eng.chainHost(), i, itemOf (k), jlimit (0.0, 1.0, (double) ((p.x - bar.getX()) / bar.getWidth())));
+        eng.setExpRange (paramGuid, itemOf (k).param, expDrag == partLo ? v : l->lo, expDrag == partHi ? v : l->hi);
+        eng.chainHost().setParam (i, itemOf (k).param, v);
+        if (pollParams (false)) askParams();
+    }
+    void paramMenu (int k)
+    {
+        const int i = paramFxIndex();
+        if (i < 0 || ! isPositiveAndBelow (k, params.size())) return;
+        const auto& it = itemOf (k);
+        const bool slider = ! hasSegments (it);
+        const auto* l = expLinkOf (k);
+        const bool learning = eng.learningExp (paramGuid, it.param);
+        PopupMenu m;
+        menuHeader (m, fxBadge (i), it.name, l != nullptr ? "Expression pedal, CC " + String (l->cc) : FxCat::shortName (eng.chain().getReference (i).name));
+        if (slider)
+        {
+            m.addItem (1, learning ? "Cancel the expression pedal learn" : l != nullptr ? "Learn the expression pedal again (move it)" : "Learn the expression pedal (then move it)", true, learning);
+            if (l != nullptr)
+            {
+                m.addSeparator();
+                m.addItem (2, "Minimum = current value");
+                m.addItem (3, "Maximum = current value");
+                m.addItem (4, "Swap minimum and maximum");
+                m.addItem (5, "Full range");
+                m.addSeparator();
+                m.addItem (6, "Remove the expression pedal");
+            }
+        }
+        else m.addItem (9, "Expression pedal : for sliders only", false);
+        m.addSeparator();
+        m.addItem (7, "Invert the expression pedal (all sessions, all pedals)", true, eng.expInverted());
+        if (captureOnly) { captured = m; return; }
+        SafePointer<PedalView> sp (this);
+        const auto guid = paramGuid; const int param = it.param; const float now = (float) params.getReference (k).value;
+        styled (m).showMenuAsync (PopupMenu::Options(), [sp, guid, param, now] (int r)
+        {
+            if (sp == nullptr || r <= 0) return;
+            auto& e = sp->eng;
+            const auto* x = e.expOf (guid, param);
+            const float lo = x != nullptr ? x->lo : 0.0f, hi = x != nullptr ? x->hi : 1.0f;
+            if (r == 1) { if (e.learningExp (guid, param)) e.cancelExpLearn(); else if (const int b = e.blockOf (guid); b >= 0) e.learnExp (e.blocks()[b], param); }
+            else if (r == 2) e.setExpRange (guid, param, now, hi);
+            else if (r == 3) e.setExpRange (guid, param, lo, now);
+            else if (r == 4) e.setExpRange (guid, param, hi, lo);
+            else if (r == 5) e.setExpRange (guid, param, 0.0f, 1.0f);
+            else if (r == 6) e.clearExp (guid, param);
+            else if (r == 7) e.setExpInverted (! e.expInverted());
+            if (sp->overlay == Overlay::params) { sp->pollParams (true); sp->askRepaint (sp->screenPx()); }
+        });
+    }
+
     // après pollParams : seules les cellules dont la valeur a changé (tourner un potard redessinait tout l'écran)
     void askParams()
     {
@@ -3030,7 +3186,7 @@ private:
     void endParamDrag()
     {
         if (paramDrag >= 0) askRepaint (S (paramCell (paramDrag)).getSmallestIntegerContainer());        // la case n'est plus éclairée
-        paramDrag = -1; stepDir = 0;
+        paramDrag = -1; stepDir = 0; expDrag = 0;
         releaseParam();
     }
     uint32 paramDirty = 0;
@@ -3163,13 +3319,16 @@ private:
         g.setFont (font (tfMedium, ns));
         g.setColour (kText);
         g.drawText (it.name, S (Rectangle<float> (c.getX() + 14.0f, c.getY() + 7.0f, nameW, 28.0f)), Justification::centredLeft, true);
-        if (it.hint.isNotEmpty())
+        const auto* link = expLinkOf (k);                                                        // v1.19.0 : pédale d'expression
+        const bool learning = eng.learningExp (paramGuid, it.param);
+        const String hint = learning ? String ("Move the expression pedal from one end to the other") : link != nullptr ? expText (k, *link) : it.hint;
+        if (hint.isNotEmpty())
         {
             float hs = 15.0f;
-            while (hs > 12.5f && unitWidth (tfRegular, hs, it.hint) > c.getWidth() - 28.0f) hs -= 0.5f;
+            while (hs > 12.5f && unitWidth (tfRegular, hs, hint) > c.getWidth() - 28.0f) hs -= 0.5f;
             g.setFont (font (tfRegular, hs));
-            g.setColour (kDim);
-            g.drawText (it.hint, S (Rectangle<float> (c.getX() + 14.0f, c.getY() + 34.0f, c.getWidth() - 28.0f, 20.0f)), Justification::centredLeft, true);
+            g.setColour (learning ? kAmber : link != nullptr ? kAccent : kDim);
+            g.drawText (hint, S (Rectangle<float> (c.getX() + 14.0f, c.getY() + 34.0f, c.getWidth() - 28.0f, 20.0f)), Justification::centredLeft, true);
         }
 
         const auto ink = col.getPerceivedBrightness() > 0.62f ? kScrBg : kText;                  // texte sur la couleur de l'effet
@@ -3235,6 +3394,21 @@ private:
         }
         else if (v > 0.0f) g.fillRoundedRectangle (bar.withWidth (jmax (bar.getHeight(), bar.getWidth() * v)), bar.getHeight() * 0.5f);
 
+        if (link != nullptr)                                                                       // course de la pédale : trait et deux bornes à tirer
+        {
+            const float xl = bar.getX() + bar.getWidth() * link->lo, xh = bar.getX() + bar.getWidth() * link->hi, y = bar.getY() - S (3.5f), w = S (5.0f), h = S (7.0f);
+            g.setColour (kAccent.withAlpha (0.55f));
+            g.fillRect (Rectangle<float>::leftTopRightBottom (jmin (xl, xh), y - S (1.0f), jmax (xl, xh), y + S (0.6f)));
+            for (const bool hi : { false, true })
+            {
+                const float x = hi ? xh : xl;
+                const bool over = (hov && hoverPart == (hi ? partHi : partLo)) || (paramDrag == k && expDrag == (hi ? partHi : partLo));
+                Path t; t.addTriangle (x - w, y - h * 0.75f, x + w, y - h * 0.75f, x, y + h * 0.35f);
+                g.setColour (over ? kText : kAccent);
+                g.fillPath (t);
+            }
+        }
+
         // un pas à la fois
         for (const bool more : { false, true })
         {
@@ -3285,6 +3459,7 @@ private:
         const bool ok = h.loadPreset (i, plist.byName ? -1 : k, plist.names[k]);
         eng.forgetState (i);                                     // v1.18.115 : réglages du plugin changés hors des presets d'Octopus
         h.endUndo ("preset " + plist.names[k]);
+        if (ok) eng.markEdited (i);                              // v1.19.0
         if (ok) { userCur = -1; plist.current = plist.byName ? k : h.presets (i, false).current; eng.say (FxCat::shortName (eng.chain().getReference (i).name) + " : " + plist.names[k]); }
         else eng.say ("REAPER could not load " + plist.names[k]);
         pollParams (true);
@@ -3309,6 +3484,7 @@ private:
         const bool ok = h.setFxState (i, p.key, p.data);
         eng.forgetState (i);
         h.endUndo ("preset " + p.name);
+        if (ok) eng.markEdited (i);
         if (ok) { userCur = u; plist.current = -1; eng.say (FxCat::shortName (eng.chain().getReference (i).name) + " : " + p.name); }
         else eng.say ("Could not load " + p.name);
         pollParams (true);
@@ -3423,6 +3599,7 @@ private:
         h.beginUndo();
         h.stepPreset (i, dir);
         eng.forgetState (i);
+        eng.markEdited (i);
         h.endUndo ("preset");
         plist.current = h.presets (i, false).current;
         userCur = -1;
@@ -3496,7 +3673,7 @@ private:
     {
         const int i = paramFxIndex();
         if (i < 0 || std::abs (v - params.getReference (k).value) < 1.0e-7) return;
-        eng.chainHost().setParam (i, itemOf (k).param, v);
+        eng.setParamByHand (i, itemOf (k).param, v);
         if (pollParams (false)) askParams();
     }
 
@@ -3541,6 +3718,7 @@ private:
         const auto& it = itemOf (k);
         paramDragId = it.param;
         if (it.kind == ParamGuide::Kind::push) { paramHeld = it.param; setParamValue (k, 1.0); askRepaint (screenPx()); return; }
+        if (part == partLo || part == partHi) { paramDrag = k; expDrag = part; askRepaint (S (paramCell (k)).getSmallestIntegerContainer()); dragExp (k, p); return; }       // v1.19.0
         if (part == partBar) { paramDrag = k; askRepaint (S (paramCell (k)).getSmallestIntegerContainer()); setParamFrom (k, p); return; }
         stepCell = k; stepDir = part == partMore ? 1 : -1;
         stepAtMs = Time::getMillisecondCounterHiRes() + 420.0;             // maintenu : les pas s'enchaînent
@@ -3560,19 +3738,14 @@ private:
     void drawBanks (Graphics& g)
     {
         g.drawText ("BANKS", S (Rectangle<float> (16.0f, 84.0f, 200.0f, 36.0f)), Justification::centredLeft);
-        g.setFont (font (tfRegular, 16.0f));
-        g.setColour (kDim);
-        g.drawText ("16 banks x 6 presets  -  footswitches A-F recall the presets of the bank shown (PRESET mode)",
-                    S (Rectangle<float> (130.0f, 84.0f, 860.0f, 36.0f)), Justification::centredLeft, true);
+        const int measured = eng.matchPreset();
         for (int sl = 0; sl < OctopusEngine::kSlots; ++sl)
         {
             const int idx = eng.bank() * OctopusEngine::kSlots + sl;
             const auto c = S (cardRect (sl));
-            const bool isCur = eng.current() == idx;
-            g.setColour (isCur ? kPresetLed.withAlpha (0.12f) : kScrPanel);
+            const bool isCur = eng.current() == idx, target = cardDragging && cardTarget == idx && cardDown != idx;
+            g.setColour (target ? kAccent.withAlpha (0.28f) : isCur ? kPresetLed.withAlpha (0.15f) : kScrPanel);      // v1.19.0 : sans cadre
             g.fillRoundedRectangle (c, S (8.0f));
-            g.setColour (isCur ? kPresetLed : kFaint.withAlpha (0.7f));
-            g.drawRoundedRectangle (c.reduced (S (0.6f)), S (8.0f), S (isCur ? 1.8f : 1.0f));
             const auto lab = Rectangle<float> (c.getX() + S (10.0f), c.getY() + S (7.5f), S (58.0f), S (34.0f));
             g.setColour (isCur ? kText : kScrPanel2.brighter (0.2f));
             g.fillRoundedRectangle (lab, S (6.0f));
@@ -3584,13 +3757,100 @@ private:
                 const auto& p = eng.preset (idx);
                 g.setFont (font (tfMedium, 18.0f));
                 g.setColour (p.saved ? kText : kDim);
-                g.drawText (eng.displayName (idx), Rectangle<float> (c.getX() + S (80.0f), c.getY(), S (250.0f), c.getHeight() * 0.62f).translated (0.0f, S (4.0f)), Justification::centredLeft, true);
+                g.drawText (eng.displayName (idx), Rectangle<float> (c.getX() + S (80.0f), c.getY(), S (162.0f), c.getHeight() * 0.62f).translated (0.0f, S (4.0f)), Justification::centredLeft, true);
                 g.setFont (font (tfRegular, 13.5f));
-                g.setColour (kDim);
-                const String info = p.saved ? String (p.entries.size()) + (p.entries.size() == 1 ? " effect" : " effects") : String ("free slot");
-                g.drawText (info, Rectangle<float> (c.getX() + S (80.0f), c.getY() + c.getHeight() * 0.55f, S (250.0f), c.getHeight() * 0.38f), Justification::centredLeft, true);
+                const bool ed = isCur ? eng.modified() : eng.knobsModified (idx);
+                g.setColour (measured == idx ? kAccent : ed ? kAmber : kDim);
+                const String info = measured == idx ? String ("measuring the level...") : ed ? String ("edited, not saved")
+                                  : p.saved ? String (p.entries.size()) + (p.entries.size() == 1 ? " effect" : " effects")
+                                              + (eng.sceneCount (idx) > 0 ? String (CharPointer_UTF8 (" \xc2\xb7 ")) + String (eng.sceneCount (idx)) + " scenes" : String())
+                                  : String ("free slot");
+                g.drawText (info, Rectangle<float> (c.getX() + S (80.0f), c.getY() + c.getHeight() * 0.55f, S (162.0f), c.getHeight() * 0.38f), Justification::centredLeft, true);
             }
         }
+    }
+
+    // v1.19.0 : titre de la bank affichée : un clic la renomme
+    void drawBankTitle (Graphics& g, Rectangle<float> area)
+    {
+        const bool hov = hoverBtn == bBankName;
+        g.setFont (font (tfBold, 17.0f));
+        g.setColour (kText);
+        g.drawText ("BANK " + String (eng.bank() + 1).paddedLeft ('0', 2), S (area), Justification::centredLeft, false);
+        if (bankNaming) return;
+        const auto n = eng.bankName (eng.bank());
+        g.setColour (n.isNotEmpty() ? (hov ? kText : kAccent) : (hov ? kText : kDim));      // même police et même taille que « BANK 01 »
+        g.drawText (n.isNotEmpty() ? n : String ("name this bank"), S (area.withTrimmedLeft (kBankNameX)), Justification::centredLeft, true);
+    }
+
+    void drawBankTile (Graphics& g, const Btn& b)
+    {
+        const auto rr = S (b.r);
+        const int k = b.id - bBank;
+        const bool hov = hoverBtn == b.id, over = cardDragging && bankOver == k;
+        g.setColour (over ? kAccent.withAlpha (0.28f) : b.active ? kPresetLed.withAlpha (0.18f) : hov ? kScrPanel2.brighter (0.12f) : kScrPanel);
+        g.fillRoundedRectangle (rr, S (7.0f));
+        const auto n = eng.bankName (k);
+        g.setFont (font (tfBold, 15.0f));
+        g.setColour (b.active ? kAccent : kText.withAlpha (0.85f));
+        g.drawText (b.text, n.isEmpty() ? rr : S (b.r.withTrimmedBottom (24.0f)), Justification::centred, false);
+        if (n.isEmpty()) return;
+        // nom : même taille que le numéro ; un nom long est réduit (70 % au moins) avant d'être coupé
+        const auto nr = S (Rectangle<float> (b.r.getX() + 3.0f, b.r.getY() + 34.0f, b.r.getWidth() - 6.0f, 19.0f));
+        const float wide = GlyphArrangement::getStringWidth (font (tfBold, 15.0f), n);
+        g.setFont (font (tfBold, 15.0f * jlimit (0.7f, 1.0f, nr.getWidth() / jmax (1.0f, wide + 1.0f))));
+        g.setColour (b.active ? kText : kText.withAlpha (0.7f));
+        g.drawText (n, nr, Justification::centred, true);
+    }
+
+    // preset tiré à la souris : son étiquette suit le pointeur
+    void drawCardDrag (Graphics& g)
+    {
+        if (! cardDragging || cardDown < 0) return;
+        const auto a = S (Rectangle<float> (230.0f, 36.0f).withPosition (cardPos + Point<float> (12.0f, -18.0f)));
+        g.setColour (Colours::black.withAlpha (0.5f)); g.fillRoundedRectangle (a.translated (0.0f, S (3.0f)), S (8.0f));
+        g.setColour (kScrPanel2.brighter (0.18f)); g.fillRoundedRectangle (a, S (8.0f));
+        g.setFont (font (tfBold, 16.0f)); g.setColour (kAccent);
+        g.drawText (OctopusEngine::label (cardDown), a.withWidth (S (48.0f)), Justification::centred, false);
+        g.setFont (font (tfMedium, 16.0f)); g.setColour (kText);
+        g.drawText (eng.displayName (cardDown), a.withTrimmedLeft (S (50.0f)).withTrimmedRight (S (8.0f)), Justification::centredLeft, true);
+    }
+
+    int cardAt (Point<float> p) const
+    {
+        for (int sl = 0; sl < OctopusEngine::kSlots; ++sl) if (cardRect (sl).contains (p)) return eng.bank() * OctopusEngine::kSlots + sl;
+        return -1;
+    }
+    int bankTileAt (Point<float> p) const
+    {
+        for (int b = 0; b < OctopusEngine::kBanks; ++b) if (bankRect (b).contains (p)) return b;
+        return -1;
+    }
+    void dragCard (Point<float> p)
+    {
+        if (! cardDragging && p.getDistanceFrom (cardDownPos) > 7.0f) { cardDragging = true; setMouseCursor (MouseCursor::DraggingHandCursor); }
+        if (! cardDragging) return;
+        cardPos = p; cardTarget = cardAt (p);
+        const int b = bankTileAt (p);
+        if (b != bankOver) { bankOver = b; bankOverMs = Time::getMillisecondCounterHiRes(); }
+        askRepaint (screenPx());
+    }
+    void dropCard()
+    {
+        const int from = cardDown, to = cardTarget, onBank = bankOver;
+        const bool was = cardDragging;
+        cardDown = -1; cardDragging = false; cardTarget = -1; bankOver = -1;
+        setMouseCursor (MouseCursor::NormalCursor);
+        if (! was) return;
+        if (to >= 0 && to != from) eng.swapPresets (from, to);
+        else if (to < 0 && onBank >= 0 && onBank != from / OctopusEngine::kSlots)        // posé sur une bank : première place libre
+        {
+            int free = -1;
+            for (int sl = 0; sl < OctopusEngine::kSlots && free < 0; ++sl) if (! eng.preset (onBank * OctopusEngine::kSlots + sl).saved) free = onBank * OctopusEngine::kSlots + sl;
+            if (free >= 0) eng.swapPresets (from, free);
+            else eng.say ("Bank " + String (onBank + 1) + " is full : drop the preset on one of its presets to exchange them", 5000.0);
+        }
+        askRepaint (screenPx());
     }
 
     // points sous le numéro de chaque bank : un par preset enregistré (dessinés après les cases, sinon cachés par elles)
@@ -3618,8 +3878,48 @@ private:
         askRepaint (screenPx());
     }
 
+    void startBankNaming()
+    {
+        if (renameSlot >= 0) commitRename();
+        bankNaming = true;
+        layoutEditors();
+        renameEd.setText (eng.bankName (eng.bank()), dontSendNotification);
+        renameEd.setVisible (true);
+        renameEd.grabKeyboardFocus();
+        askRepaint (screenPx());
+    }
+
+    void startSceneNaming (int f)
+    {
+        if (overlay != Overlay::none || eng.mode() != OctopusEngine::sceneMode) return;
+        sceneNaming = f;
+        layoutEditors();
+        renameEd.setText (eng.sceneOwnName (f), dontSendNotification);
+        renameEd.setVisible (true);
+        renameEd.grabKeyboardFocus();
+        renameEd.selectAll();
+        askRepaint (screenPx());
+    }
+
     void commitRename()
     {
+        if (sceneNaming >= 0)
+        {
+            const int f = sceneNaming;
+            sceneNaming = -1;
+            renameEd.setVisible (false);
+            eng.renameScene (f, renameEd.getText());
+            askRepaint (screenPx());
+            return;
+        }
+        if (bankNaming)
+        {
+            bankNaming = false;
+            renameEd.setVisible (false);
+            eng.setBankName (eng.bank(), renameEd.getText());
+            askRepaint (screenPx());
+            return;
+        }
         if (renameSlot < 0) return;
         const int idx = eng.bank() * OctopusEngine::kSlots + renameSlot;
         renameSlot = -1;
@@ -4373,7 +4673,7 @@ private:
         const auto unit = e.position / s;
         const auto p = toLocal (e.position);
         downSlot = -1; dragging = false; paramDrag = -1;
-        if (renameSlot >= 0) commitRename();
+        if (renameSlot >= 0 || bankNaming || sceneNaming >= 0) commitRename();
 
         // doubles appuis : clic sur la sérigraphie = l'action, clic droit = réglage
         if (const int k = comboAt (unit); k >= 0)
@@ -4497,14 +4797,15 @@ private:
         if (overlay == Overlay::params)
         {
             for (int k = 0; k < params.size(); ++k)
-                if (paramCell (k).contains (p)) { if (! e.mods.isPopupMenu()) paramDown (k, p); return; }       // sur le nom : rien ne bouge
+                if (paramCell (k).contains (p)) { if (e.mods.isPopupMenu()) paramMenu (k); else paramDown (k, p); return; }       // sur le nom : rien ne bouge
             return;
         }
         if (overlay == Overlay::banks)
         {
-            for (int sl = 0; sl < OctopusEngine::kSlots; ++sl)
-                if (cardRect (sl).contains (p) && e.getNumberOfClicks() >= 2 && eng.preset (eng.bank() * 4 + sl).saved)
-                    eng.load (eng.bank() * 4 + sl);
+            const int idx = cardAt (p);
+            if (idx < 0 || e.mods.isPopupMenu() || ! eng.preset (idx).saved) return;
+            if (e.getNumberOfClicks() >= 2) { eng.load (idx, true); askRepaint (screenPx()); return; }      // (v1.19.0 : chargeait un autre preset à partir de la bank 2)
+            cardDown = idx; cardDownPos = p; cardDragging = false; cardTarget = -1; bankOver = -1;
             return;
         }
 
@@ -4633,6 +4934,8 @@ private:
     {
         const auto p = toLocal (e.position);
         if (sbDragging) { if (sbActive()) sbDragTo (p.y); return; }
+        if (overlay == Overlay::banks && cardDown >= 0) { dragCard (p); return; }
+        if (overlay == Overlay::params && paramDrag >= 0 && expDrag != 0) { dragExp (paramDrag, p); return; }
         if (overlay == Overlay::params && paramDrag >= 0) { setParamFrom (paramDrag, p); return; }
         if (mixGroup >= 0 && mixDragLane >= 0) { mixerDrag (p); return; }
         if (downSlot < 0) return;
@@ -4657,6 +4960,7 @@ private:
             pressedFs = -1;
             askRepaint (r (Rectangle<float> (L::fsSprite, L::fsSprite).withCentre ({ L::fsX[f], L::fsY })).toNearestInt());
         }
+        if (cardDown >= 0) dropCard();
         endParamDrag();
         mixDragLane = -1; mixDragWhat = -1;
         if (downSlot >= 0)
@@ -4763,6 +5067,12 @@ private:
             paramPage = jlimit (0, pages - 1, paramPage + dir);
             pollParams (true);
         }
+        else if (overlay == Overlay::banks)                                                 // molette sur le niveau d'un preset
+        {
+            const int idx = cardAt (p);
+            if (idx < 0 || ! eng.preset (idx).saved || ! levelZone (cardRect (idx % OctopusEngine::kSlots), 1).expanded (26.0f, 0.0f).contains (p)) return;
+            eng.setLevel (idx, eng.level (idx) + (dir < 0 ? 0.5 : -0.5));
+        }
         else if (overlay == Overlay::none) firstRow = jlimit (0, maxFirstRow(), firstRow + dir);
         updateHover (p);
         askRepaint (screenPx());
@@ -4795,6 +5105,7 @@ private:
             case bBankNext:   eng.bankStep (1); break;
             case bModePreset: eng.setMode (OctopusEngine::presetMode); break;
             case bModeStomp:  eng.setMode (OctopusEngine::stompMode); break;
+            case bModeScene:  eng.setMode (OctopusEngine::sceneMode); break;
             case bSave:       saveMenu(); break;
             case bStudio:     eng.setPreload (! eng.preloadOn()); break;       // v1.18.121 : STUDIO = changement de preset classique
             case bBanks:      if (overlay == Overlay::banks) closeOverlay(); else openBanks(); break;
@@ -4819,6 +5130,11 @@ private:
             case bSemi:       if (semiOpen) closeSemiDrum(); else openSemiDrum(); break;
             case bExport:     exportBanks(); break;
             case bImport:     importBanks(); break;
+            case bUndo:       eng.undoPresets(); break;                       // v1.19.0
+            case bRedo:       eng.redoPresets(); break;
+            case bMatch:      eng.startMatch(); break;
+            case bBankName:   startBankNaming(); break;
+            case bExpDir:     eng.setExpInverted (! eng.expInverted()); break;
             case bPc:         eng.setProgramChange (! eng.programChange); break;
             default:
                 if (b >= bChip && b < bChip + kNumChips) setChip (b - bChip);
@@ -4830,7 +5146,9 @@ private:
                 {
                     const int sl = (b - bCard) / 10, a = (b - bCard) % 10;
                     const int idx = eng.bank() * OctopusEngine::kSlots + sl;
-                    if (a == cLoad) eng.load (idx);
+                    if (a == cLoad) eng.load (idx, true);
+                    else if (a == cLess || a == cMore) eng.setLevel (idx, eng.level (idx) + (a == cMore ? 0.5 : -0.5));
+                    else if (a == cLevel && std::abs (eng.level (idx)) > 0.01) eng.setLevel (idx, 0.0);        // clic sur la valeur : 0 dB
                     else if (a == cSave) confirmSave (idx);
                     else if (a == cRename) startRename (sl);
                     else if (a == cCopy) { eng.copy (idx); eng.say ("Copied " + OctopusEngine::label (idx)); }
@@ -4897,6 +5215,7 @@ private:
 
     void confirmSave (int idx)
     {
+        if (idx == eng.current() && eng.scene() > 0) { eng.save (idx); return; }          // v1.19.0 : dans une scène, c'est la scène qui est enregistrée
         if (! eng.preset (idx).saved) { eng.save (idx); return; }
         PopupMenu m;
         menuHeader (m, MenuStyle::Badge::ofUi (MenuStyle::icoSave), "Replace " + OctopusEngine::label (idx) + " ?", eng.displayName (idx));
@@ -4932,7 +5251,8 @@ private:
         PopupMenu m;
         const int cur = eng.current();
         menuHeader (m, MenuStyle::Badge::ofUi (MenuStyle::icoSave), "Save the current chain", "Bank " + String (eng.bank() + 1).paddedLeft ('0', 2));
-        if (cur >= 0) m.addItem (1, "Save " + OctopusEngine::label (cur) + "  " + eng.displayName (cur));
+        if (cur >= 0 && eng.scene() > 0) m.addItem (1, "Save scene " + fsLetter (eng.scene()) + "  " + eng.sceneName (eng.scene()));      // v1.19.0
+        else if (cur >= 0) m.addItem (1, "Save " + OctopusEngine::label (cur) + "  " + eng.displayName (cur));
         PopupMenu to;
         for (int b = 0; b < OctopusEngine::kBanks; ++b)
         {
@@ -5275,8 +5595,51 @@ private:
         m.addItem (540 + target, "MIDI footswitch latching (127 / 0 alternately)", true, eng.latching (target));
     }
 
+    // v1.19.0 : clic droit sur un footswitch en mode SCENE
+    void sceneMenu (int f)
+    {
+        PopupMenu m, from, lev;
+        const int cur = eng.current();
+        const bool ok = cur >= 0 && eng.preset (cur).saved && eng.isReady(), has = eng.sceneSaved (f);
+        const auto L = fsLetter (f);
+        menuHeader (m, MenuStyle::Badge::ofLetter (L, kSceneGreen), "Scene " + L + (has ? "  " + eng.sceneName (f) : "  (empty)"),
+                    cur >= 0 ? "Preset " + OctopusEngine::label (cur) + "  " + eng.displayName (cur) : String ("No preset loaded"));
+        m.addItem (1, "Save the current sound in scene " + L, ok);
+        m.addItem (2, "Rename the scene", ok && has);
+        if (f > 0)
+        {
+            m.addSeparator();
+            int n = 0;
+            for (int k = 0; k < OctopusEngine::kKeys; ++k)
+                if (k != f && eng.sceneSaved (k)) { from.addItem (20 + k, "Scene " + fsLetter (k) + "  " + eng.sceneName (k)); ++n; }
+            m.addSubMenu ("Load another scene here", from, ok && n > 0);
+            const double now = eng.sceneLevel (f);
+            for (int k = 12; k >= -12; --k)
+                if (std::abs (k) <= 6 || k % 3 == 0) lev.addItem (50 + k, (k > 0 ? "+" : "") + String (k) + " dB", true, roundToInt (now) == k);
+            m.addSubMenu ("Level of the scene" + (std::abs (now) >= 0.05 ? "  (" + String (now > 0 ? "+" : "") + String (now, 1) + " dB)" : String()), lev, ok && has);
+            m.addItem (3, "Clear the scene", ok && has);
+        }
+        m.addSeparator();
+        if (f < 4) addLearnItems (m, f);
+        midiSubmenu (m);
+        SafePointer<PedalView> sp (this);
+        if (captureOnly) { captured = m; return; }
+        styled (m).showMenuAsync (PopupMenu::Options(), [sp, f] (int r)
+        {
+            if (sp == nullptr || r <= 0) return;
+            auto& e = sp->eng;
+            if (r == 1) e.saveScene (f);
+            else if (r == 2) Timer::callAfterDelay (60, [sp, f] { if (sp != nullptr) sp->startSceneNaming (f); });      // après la fermeture du menu
+            else if (r == 3) e.clearScene (f);
+            else if (r >= 20 && r < 20 + OctopusEngine::kKeys) e.copyScene (r - 20, f);
+            else if (r >= 38 && r <= 62) e.setSceneLevel (f, (double) (r - 50));
+            else sp->handleMidi (r);
+        });
+    }
+
     void footswitchMenu (int f)
     {
+        if (eng.mode() == OctopusEngine::sceneMode) { sceneMenu (f); return; }
         PopupMenu m, assign;
         const int idx = eng.bank() * OctopusEngine::kSlots + f;
         // en-tête : pastille de la lettre (couleur du footswitch) + mode et bank
@@ -5293,6 +5656,7 @@ private:
         int nAssigned = 0;
         for (auto& g : eng.stompKeys (f)) if (eng.blockOf (g) >= 0) ++nAssigned;
         m.addSubMenu ("STOMP : blocks switched by " + fsLetter (f) + (nAssigned > 0 ? "  (" + String (nAssigned) + ")" : String()), assign);
+        m.addItem (4, "STOMP : tap tempo", true, eng.isAssigned (f, "tap"));             // v1.19.0
         m.addItem (3, "STOMP : clear assignment", true);
         m.addSeparator();
         if (f < 4) addLearnItems (m, f);
@@ -5315,7 +5679,8 @@ private:
             auto& e = sp->eng;
             if (r == 395) { sp->colourMenu (f, near); return; }
             if (r == 1) sp->confirmSave (idx);
-            else if (r == 2) e.load (idx);
+            else if (r == 2) e.load (idx, true);
+            else if (r == 4) e.toggleAssign (f, "tap");
             else if (r == 3) e.clearAssign (f);
             else sp->handleMidi (r);
         });
@@ -5326,11 +5691,11 @@ private:
     Image menuPreview (int which)
     {
         captureOnly = true; captured = {};
-        if (which == 303) gridMenu (0); else if (which >= 300) pedalMenu(); else if (which == 200) tuningMenu(); else if (which < 100) footswitchMenu (which); else blockMenu (which - 100);
+        if (which >= 400) paramMenu (which - 400); else if (which == 303) gridMenu (0); else if (which >= 300) pedalMenu(); else if (which == 200) tuningMenu(); else if (which < 100) footswitchMenu (which); else blockMenu (which - 100);
         captureOnly = false;
         PopupMenu main = captured; captured = {};
         const String openPrefix = which == 300 || which == 303 ? "Glow intensity" : which == 301 ? "MIDI" : which == 302 ? "Plugin size"
-                                : which == 200 ? "" : which < 100 ? "STOMP : blocks" : "Assign";
+                                : which == 200 || which >= 400 ? "-" : which < 100 ? "STOMP : blocks" : "Assign";
 
         struct Row { const PopupMenu::Item* it; int h; };
         const int bd = menuLnf.getPopupMenuBorderSize();
@@ -5412,13 +5777,20 @@ private:
             const int c = eng.ccOf (t);
             midi.addItem (500 + t, "Learn: " + OctopusEngine::targetName (t) + "  (" + (c >= 0 ? "CC " + String (c) : String ("not assigned")) + ")", true, eng.learnTarget == t);
         }
+        {
+            for (int t : { (int) OctopusEngine::tapTarget, (int) OctopusEngine::sceneTarget })      // v1.19.0
+            {
+            const int c = eng.ccOf (t);
+            midi.addItem (500 + t, "Learn: " + OctopusEngine::targetName (t) + "  (" + (c >= 0 ? "CC " + String (c) : String ("not assigned")) + ")", true, eng.learnTarget == t);
+            }
+        }
         midi.addSeparator();
         midi.addItem (600, "Cancel MIDI learn", eng.learnTarget >= 0);
         // v1.18.131 : une assignation s'efface seule (le CC libéré repart vers les effets de la chaîne)
         PopupMenu one;
         int nAssigned = 0;
-        for (int t = 0; t < OctopusEngine::fsE; ++t)
-            if (const int c = eng.ccOf (t); c >= 0) { one.addItem (520 + t, "Clear " + OctopusEngine::targetName (t) + "  (CC " + String (c) + ")"); ++nAssigned; }
+        for (int t = 0; t < OctopusEngine::numTargets; ++t)
+            if (const int c = eng.ccOf (t); c >= 0 && t != OctopusEngine::fsE && t != OctopusEngine::fsF) { one.addItem (520 + t, "Clear " + OctopusEngine::targetName (t) + "  (CC " + String (c) + ")"); ++nAssigned; }
         midi.addSubMenu ("Clear one MIDI assignment", one, nAssigned > 0);
         midi.addItem (602, "Clear all MIDI assignments", nAssigned > 0);
         midi.addSeparator();
@@ -5475,9 +5847,10 @@ private:
             midi.addSubMenu ("Chocolate pedal : CubeSuite profiles", choc);
         }
         midi.addSeparator();
-        midi.addItem (601, "Program Change 1-64 = presets 1A-16D", true, eng.programChange);
+        midi.addItem (601, "Program Change 1-64 = presets A-D, 65-96 = presets E-F", true, eng.programChange);
+        midi.addItem (605, "Invert the expression pedal (all sessions, all pedals)", true, eng.expInverted());
         midi.addSeparator();
-        midi.addItem (603, "Parameters fsA-fsD, bankDown, bankUp, mode can also use REAPER's MIDI learn", false);
+        midi.addItem (603, "Parameters fsA-fsD, bankDown, bankUp, mode, tap tempo can also use REAPER's MIDI learn", false);
         m.addSeparator();
         m.addSubMenu ("MIDI", midi);
     }
@@ -5494,6 +5867,7 @@ private:
         if (r >= 540 && r < 540 + OctopusEngine::numTargets) { eng.setLatching (r - 540, ! eng.latching (r - 540)); return true; }
         if (r == 600) { eng.learnTarget = -1; return true; }
         if (r == 601) { eng.setProgramChange (! eng.programChange); return true; }
+        if (r == 605) { eng.setExpInverted (! eng.expInverted()); return true; }
         if (r == 602) { eng.resetMidi(); return true; }
         if (r == 869 || (r >= 870 && r < 930 && r - 870 < midiIns.size()))
         {
@@ -5732,6 +6106,7 @@ private:
                 lit = eng.isReady() && eng.fsLit (f);
                 col = Colour (eng.presetColour (eng.bank() * OctopusEngine::kSlots + f));
                 if (eng.mode() == OctopusEngine::stompMode) { const int k = eng.fsKind (f); col = k >= 0 ? FxCat::colour (k) : col; }
+                if (eng.mode() == OctopusEngine::sceneMode) col = kSceneGreen;
             }
             if (lit || ledLevel[f] < 0.01f) ledColour[f] = col;                     // pendant l'extinction, la couleur reste
             const float target = lit ? 1.0f : 0.0f;

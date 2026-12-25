@@ -36,6 +36,9 @@ struct FakeSend { FakeTrack* dest = nullptr; std::map<String, double> v; };
 struct FakeTrack { String name; std::vector<FakeFx> fx, rec; int recArm = 0, nchan = 2; std::map<String, double> info; std::vector<FakeSend> sends; std::map<String, String> ext; int items = 0; };
 static juce::File gResource;              // dossier de ressources de REAPER simulé (effets JS de routage)
 static int gPlayState = 0;
+static bool gRealParams = false;          // v1.19.0 : fonctions ajoutées avec les niveaux, le tap tempo et EDITED
+static double gBpm = 120.0;
+static int gTouchTrack = -1, gTouchFx = -1, gTouchParam = -1;
 struct FakeItem { FakeTrack* track = nullptr; String chunk, guid { "{ITEM-1}" }; int sets = 0, takeNo = 0; char takes[8] {}; };
 static FakeItem gItem;
 static void* gEdTake = nullptr; static int gEdOpen = 0, gToggle = -1, gNameSets = 0;
@@ -202,6 +205,7 @@ namespace api
             f.params = { 0.0, 1.0 };
             for (int l = 0; l < 3; ++l) for (double v : { 60.0 / 72.0, 0.5, 0.0, 0.0, 1.0 }) f.params.push_back (v);
         }
+        else if (name.contains ("nh_level")) f.params = { 0.0, 0.0, -120.0, 0.0 };
         else if (js) f.params.clear();
         c.insert (c.begin() + at, f);
         return at;
@@ -372,6 +376,22 @@ namespace api
         if (p == 2) { *tog = true; return true; }
         return false;
     }
+    // v1.19.0 : valeurs réelles (niveau d'un preset). La sonie « mesurée » dépend du premier effet de la chaîne.
+    double TrackFX_GetParam (void* t, int fx, int p, double* mn, double* mx)
+    {
+        *mn = 0.0; *mx = 1.0;
+        auto* f = fxAt (t, fx); if (f == nullptr || p >= (int) f->params.size()) return 0.0;
+        if (f->name.contains ("nh_level") && f->params[1] > 0.5)
+        {
+            for (auto& o : T (t)->fx) if (! o.token && ! o.name.startsWith ("JS:")) { f->params[2] = -30.0 + 20.0 * o.params[0]; break; }
+            f->params[3] = 4.0;
+        }
+        return f->params[(size_t) p];
+    }
+    bool TrackFX_SetParam (void* t, int fx, int p, double v) { auto* f = fxAt (t, fx); if (f == nullptr || f->token || p >= (int) f->params.size()) return false; f->params[(size_t) p] = v; return true; }
+    bool GetLastTouchedFX (int* tr, int* fx, int* pa) { if (gTouchTrack < 0) return false; *tr = gTouchTrack; *fx = gTouchFx; *pa = gTouchParam; return true; }
+    double Master_GetTempo() { return gBpm; }
+    void SetCurrentBPM (void*, double b, bool) { gBpm = b; }
     double TrackFX_GetParamEx (void* t, int fx, int p, double* mn, double* mx, double* md)
     {
         *mn = 0.0; *mx = p == 1 ? 3.0 : 1.0; *md = *mx * 0.5;
@@ -447,6 +467,15 @@ public:
             F(GetTrackMIDINoteNameEx), F(SetTrackMIDINoteNameEx), F(AddRemoveReaScript), F(ReverseNamedCommandLookup), F(GetExtState), F(SetExtState), F(SetToggleCommandState), F(RefreshToolbar2)
             #undef F
         };
+        if (gRealParams)
+        {
+            const String n (name);
+            if (n == "TrackFX_GetParam") return (void*) &api::TrackFX_GetParam;
+            if (n == "TrackFX_SetParam") return (void*) &api::TrackFX_SetParam;
+            if (n == "GetLastTouchedFX") return (void*) &api::GetLastTouchedFX;
+            if (n == "Master_GetTempo") return (void*) &api::Master_GetTempo;
+            if (n == "SetCurrentBPM") return (void*) &api::SetCurrentBPM;
+        }
         auto it = m.find (name);
         return it != m.end() ? it->second : nullptr;
     }
@@ -1531,6 +1560,262 @@ int main()
             check (fromBare && ! e3.preloadOn(), "état sans choix STUDIO : presets pré-chargés ; STUDIO enregistré : changement classique");
         }
         gParent = nullptr;
+    }
+
+    // ---- v1.19.0 : niveaux, EDITED sur les réglages, annulation, noms des banks, expression, tap tempo, scènes
+    {
+        const auto fSet = OctoSettings::file();
+        const bool hadSet = fSet.existsAsFile(); const auto setBefore = fSet.loadFileAsString();
+        gRealParams = true; gParent = &tr; gPlayState = 0;
+        for (const bool pre : { false, true })
+        {
+            const String tag = pre ? "[pré-chargés] " : "[STUDIO] ";
+            gTouchTrack = -1;
+            tr.fx.clear(); tr.rec.clear(); tr.sends.clear(); tr.info.clear(); tr.ext.clear();
+            auto o = makeFx ("VST3: Octopus (NINE HANDS | DSP)"); o.token = &token; tr.fx.push_back (o);
+            for (auto* n : { "VST3: Doorn (NINE HANDS | DSP)", "VST3: Pipeline (NINE HANDS | DSP)", "VST3: Holyverb (NINE HANDS | DSP)" }) tr.fx.push_back (makeFx (n));
+            ReaperBridge br ([&] { return token; });
+            br.attach (&host);
+            OctopusEngine e (br);
+            e.setDefaultMode (false);
+            e.refreshNow();
+            auto ticks = [&] (int n) { for (int t = 0; t < n; ++t) e.tick(); };
+            auto quiet = [&] { juce::Thread::sleep (430); ticks (2); };                 // fin du silence qui suit un rappel
+            // piste entendue : celle d'Octopus, ou la piste cachée du preset en cours
+            auto live = [&]() -> FakeTrack*
+            {
+                if (! e.preloadOn()) return &tr;
+                const auto want = "Octopus preset " + String (e.current() % 6 + 1);
+                for (auto& t : gTracks) if (t->name == want) return t.get();
+                return nullptr;
+            };
+            auto num = [&] (FakeTrack* t) { for (size_t i = 0; i < gTracks.size(); ++i) if (gTracks[i].get() == t) return (int) i + 1; return 0; };
+            auto fxOf = [&] (const char* n) -> FakeFx* { if (auto* t = live()) for (auto& f : t->fx) if (f.name.contains (n)) return &f; return nullptr; };
+            auto raw = [&] (const char* n) { auto* t = live(); for (size_t i = 0; t != nullptr && i < t->fx.size(); ++i) if (t->fx[i].name.contains (n)) return (int) i; return -1; };
+            auto lvl = [&] { auto* f = fxOf ("nh_level"); return f != nullptr ? f->params[0] : 0.0; };
+            auto touch = [&] (const char* n, int p, double v) { fxOf (n)->params[(size_t) p] = v; gTouchTrack = num (live()); gTouchFx = raw (n); gTouchParam = p; ticks (4); };
+            auto blk = [&] (const char* n) { for (int c : e.blocks()) if (e.chain().getReference (c).original.contains (n)) return c; return -1; };
+            const int A = 84, B = 85, C = 86, D = 87, X = 90;                              // bank 15 (et 16A)
+            for (int i = 84; i < 96; ++i) e.clear (i);
+            e.save (A);
+            fxOf ("Doorn")->params[0] = 0.8; e.refreshNow(); e.save (B);
+            fxOf ("Doorn")->params[0] = 0.2; e.refreshNow(); e.save (C);
+            e.load (A);
+            if (pre) { e.setPreload (true); ticks (200); }
+            check (e.preloadOn() == pre && std::abs (fxOf ("Doorn")->params[0] - 0.5) < 1e-6, tag + "3 presets prêts");
+
+            // niveau par preset
+            e.setLevel (A, -3.0);
+            check (std::abs (lvl() + 3.0) < 1e-6 && live()->fx.back().name.contains ("nh_level") && e.blocks().size() == 3 && ! e.modified(),
+                   tag + "niveau de 15A à -3 dB : dernier effet de la chaîne, jamais montré comme un bloc");
+            e.setLevel (B, 2.0);
+            e.load (B); const double lb = lvl(); e.load (C); const double lc = lvl(); e.load (A);
+            check (std::abs (lb - 2.0) < 1e-6 && std::abs (lc) < 1e-6 && std::abs (lvl() + 3.0) < 1e-6, tag + "niveau rappelé avec chaque preset (B +2, C 0, A -3)");
+            e.save (A);
+            check (e.preset (A).entries.size() == 3 && std::abs (e.level (A) + 3.0) < 1e-6, tag + "SAVE : l'effet de niveau n'entre pas dans le preset");
+            e.addFx ({ "VST3: ReaEQ (Cockos)", "" }, 99);
+            check (e.blocks().size() == 4 && live()->fx.back().name.contains ("nh_level"), tag + "effet ajouté : le niveau reste au bout de la chaîne");
+            e.remove (blk ("ReaEQ"));
+            check (e.blocks().size() == 3, tag + "effet retiré");
+
+            // égalisation automatique (la sonie simulée dépend du premier effet : 0,5 -> -20, 0,8 -> -14, 0,2 -> -26 LUFS)
+            {
+                int di = 0; e.onDi = [&] (int m) { di = m; }; e.diSeconds = [] { return 4.0; };
+                e.startMatch();
+                for (int t = 0; t < 400 && e.matching(); ++t) { juce::Thread::sleep (15); e.tick(); }
+                check (! e.matching() && di == 0 && e.current() == A && std::abs (e.level (A) + 3.0) < 1e-6 && std::abs (e.level (B) + 9.0) < 0.06 && std::abs (e.level (C) - 3.0) < 0.06,
+                       tag + "MATCH LEVELS : " + e.message());
+                e.undoPresets();
+                check (std::abs (e.level (B) - 2.0) < 1e-6 && std::abs (e.level (C)) < 1e-6, tag + "UNDO de MATCH LEVELS");
+                if (pre) ticks (60);
+            }
+
+            // EDITED sur un réglage
+            e.load (B); e.load (A); quiet();
+            check (! e.modified(), tag + "preset rappelé : pas EDITED");
+            touch ("Doorn", 0, 0.65);
+            const bool ed1 = e.modified();
+            touch ("Doorn", 0, 0.5);
+            check (ed1 && ! e.modified(), tag + "potard tourné dans la fenêtre du plugin : EDITED ; remis à sa valeur : plus EDITED");
+            touch ("Holyverb", 1, 0.9);
+            const bool ed2 = e.modified();
+            e.load (A, true);
+            check (ed2 && ! e.modified() && std::abs (fxOf ("Holyverb")->params[1] - 0.5) < 1e-6, tag + "LOAD sur le preset en cours : retour au son enregistré");
+            // réglage laissé modifié : ne passe pas dans le preset suivant
+            quiet(); touch ("Holyverb", 1, 0.9);
+            e.load (B);
+            check (std::abs (fxOf ("Holyverb")->params[1] - 0.5) < 1e-6 && ! e.modified() && (pre || e.message().contains ("not saved")),
+                   tag + "Holyverb tourné dans 15A sans SAVE : 15B garde le sien (" + e.message() + ")");
+            e.load (A, true);
+            if (pre) e.load (A, true);
+
+            // annuler / refaire
+            e.rename (B, "Refrain"); e.clear (C);
+            const bool cl = ! e.preset (C).saved;
+            e.undoPresets(); const bool back = e.preset (C).saved; e.redoPresets(); const bool again = ! e.preset (C).saved; e.undoPresets();
+            check (cl && back && again && e.preset (C).saved && e.displayName (B) == "Refrain", tag + "CLEAR : UNDO, REDO, UNDO");
+            e.copy (B); e.paste (D); const bool pd = e.preset (D).saved; e.undoPresets();
+            check (pd && ! e.preset (D).saved, tag + "PASTE annulé");
+            e.setBankName (14, "Concert"); e.undoPresets(); const bool nn = e.bankName (14).isEmpty(); e.redoPresets();
+            check (nn && e.bankName (14) == "Concert", tag + "nom de la bank : UNDO, REDO");
+            const auto sA = fxOf ("Doorn")->serial;
+            e.swapPresets (A, B); if (pre) ticks (30);
+            check (e.current() == B && e.displayName (A) == "Refrain" && std::abs (fxOf ("Doorn")->params[0] - 0.5) < 1e-6 && fxOf ("Doorn")->serial == sA && std::abs (lvl() + 3.0) < 1e-6,
+                   tag + "15A échangé avec 15B : le son en cours ne bouge pas, rien n'est rechargé");
+            e.load (A); const bool swB = std::abs (fxOf ("Doorn")->params[0] - 0.8) < 1e-6 && std::abs (lvl() - 2.0) < 1e-6; e.load (B);
+            e.undoPresets(); if (pre) ticks (30);
+            check (swB && e.current() == A && e.displayName (B) == "Refrain" && std::abs (fxOf ("Doorn")->params[0] - 0.5) < 1e-6, tag + "échange annulé");
+            {
+                const auto t = e.toTree();
+                e.fromTree (t); ticks (30);
+                check (e.bankName (14) == "Concert" && std::abs (e.level (A) + 3.0) < 1e-6 && e.current() == A && ! e.modified(), tag + "projet rouvert : nom de la bank et niveaux gardés, pas EDITED");
+            }
+
+            // tap tempo
+            {
+                e.setMode (OctopusEngine::stompMode); e.clearAssign (3); e.toggleAssign (3, "tap");
+                gBpm = 120.0;
+                for (double ms : { 1000.0, 1400.0, 1800.0, 2200.0 }) { e.eventMs = ms; e.press (3); }
+                const double b1 = gBpm;
+                gPlayState = 5; for (double ms : { 5000.0, 5300.0, 5600.0 }) { e.eventMs = ms; e.press (3); }
+                const double b2 = gBpm;
+                gPlayState = 0; e.eventMs = -1.0;
+                check (std::abs (b1 - 150.0) < 0.6 && b2 == b1, tag + "tap tempo au footswitch D : " + String (b1, 1) + " BPM ; ignoré pendant un enregistrement");
+                e.save (A); e.load (B); e.load (A);
+                check (e.isAssigned (3, "tap"), tag + "tap tempo gardé avec le preset");
+                e.clearAssign (3); e.save (A); e.setMode (OctopusEngine::presetMode);
+            }
+            check (OctopusEngine::presetOfProgram (0) == 0 && OctopusEngine::presetOfProgram (5) == 7 && OctopusEngine::presetOfProgram (64) == 4 && OctopusEngine::presetOfProgram (65) == 5
+                   && OctopusEngine::presetOfProgram (95) == 95 && OctopusEngine::presetOfProgram (96) == -1, tag + "Program Change : 1-64 = A-D, 65-96 = E-F");
+
+            // pédale d'expression
+            {
+                e.setExpInverted (false);
+                e.learnExp (blk ("Holyverb"), 0);
+                for (int v : { 4, 20, 60, 90, 110, 118 }) e.midiCc (1, 11, v);
+                const auto g = e.chain().getReference (blk ("Holyverb")).guid;
+                const auto* l = e.expOf (g, 0);
+                const bool learned = l != nullptr && l->cc == 11;
+                e.setExpRange (g, 0, 0.2f, 0.7f);
+                e.midiCc (1, 11, 118); const double hi = fxOf ("Holyverb")->params[0];
+                e.midiCc (1, 11, 4);   const double lo = fxOf ("Holyverb")->params[0];
+                e.setExpInverted (true);
+                e.midiCc (1, 11, 118); const double hi2 = fxOf ("Holyverb")->params[0];
+                check (learned && std::abs (hi - 0.7) < 0.01 && std::abs (lo - 0.2) < 0.01 && std::abs (hi2 - 0.2) < 0.01, tag + "pédale d'expression sur Holyverb : 0,2 à 0,7, puis sens inversé");
+                quiet();
+                check (OctoSettings::expInvert() == 1 && ! e.knobsModified (A), tag + "sens de la pédale gardé dans les réglages communs ; un réglage au pied n'est pas EDITED");
+                e.save (A); e.load (B); const bool none = e.expOf (e.chain().getReference (blk ("Holyverb")).guid, 0) == nullptr; e.load (A);
+                const auto* l2 = e.expOf (e.chain().getReference (blk ("Holyverb")).guid, 0);
+                check (none && l2 != nullptr && l2->cc == 11 && std::abs (l2->lo - 0.2f) < 1e-4f && std::abs (l2->hi - 0.7f) < 1e-4f, tag + "réglage au pied gardé avec le preset 15A seulement");
+                e.clearExp (e.chain().getReference (blk ("Holyverb")).guid, 0); e.save (A);
+            }
+
+            // scènes
+            {
+                e.setMode (OctopusEngine::sceneMode);
+                fxOf ("Holyverb")->params[0] = 0.5; e.refreshNow(); e.save (A); quiet();
+                const auto serials = [&] { String r; for (auto& f : live()->fx) r << f.serial << ","; return r; };
+                e.press (1);
+                check (e.scene() == 0 && e.message().contains ("empty"), tag + "scène vide : " + e.message());
+                e.toggle (blk ("Pipeline")); touch ("Doorn", 1, 0.9); touch ("Holyverb", 2, 0.8);
+                e.saveScene (1); e.renameScene (1, "Refrain");
+                check (e.scene() == 1 && ! e.modified() && e.sceneCount (A) == 2 && e.sceneName (1) == "Refrain" && e.preset (A).scenes[1].vals.size() == 2 && e.preset (A).onStates[1] == "1",
+                       tag + "scène B enregistrée : Pipeline coupé et 2 réglages, le preset n'a pas changé");
+                const auto ser = serials(); gStateSets = 0; gStateReads = 0;
+                e.press (0);
+                const bool sA0 = fxOf ("Pipeline")->enabled && std::abs (fxOf ("Doorn")->params[1] - 0.5) < 1e-6 && std::abs (fxOf ("Holyverb")->params[2] - 0.5) < 1e-6 && ! e.modified() && e.scene() == 0;
+                e.press (1);
+                const bool sB0 = ! fxOf ("Pipeline")->enabled && std::abs (fxOf ("Doorn")->params[1] - 0.9) < 1e-6 && std::abs (fxOf ("Holyverb")->params[2] - 0.8) < 1e-6 && ! e.modified() && e.fsLit (1) && ! e.fsLit (0);
+                check (sA0 && sB0 && serials() == ser && gStateSets == 0 && gStateReads == 0, tag + "A puis B au pied : blocs et réglages en place, aucun plugin rechargé ni relu");
+                // niveau de la scène
+                e.setSceneLevel (1, 4.0); const double l1 = lvl(); e.press (0); const double l0 = lvl(); e.press (1);
+                check (std::abs (l1 - 1.0) < 1e-6 && std::abs (l0 + 3.0) < 1e-6 && std::abs (lvl() - 1.0) < 1e-6, tag + "niveau de la scène B : +4 dB par rapport au preset");
+                // réglage tourné sans SAVE dans une scène
+                quiet(); touch ("Doorn", 2, 0.7);
+                const bool edB = e.modified();
+                e.press (0);
+                check (edB && ! e.modified() && std::abs (fxOf ("Doorn")->params[2] - 0.5) < 1e-6 && e.message().contains ("not saved"), tag + "réglage non enregistré : signalé, et la scène A revient comme enregistrée (" + e.message() + ")");
+                // corrigé dans A : suit dans B, sauf ce que B a de différent
+                quiet(); touch ("Doorn", 2, 0.35); touch ("Doorn", 1, 0.4);
+                e.save (A);
+                e.press (1);
+                check (std::abs (fxOf ("Doorn")->params[2] - 0.35) < 1e-6 && std::abs (fxOf ("Doorn")->params[1] - 0.9) < 1e-6 && ! e.modified(), tag + "réglage corrigé dans A : suivi par B, qui garde ses différences");
+                // SAVE dans une scène, scène C à partir de B
+                quiet(); touch ("Holyverb", 1, 0.95); e.save (A);
+                check (e.scene() == 1 && ! e.modified() && e.preset (A).scenes[1].vals.size() == 3, tag + "SAVE dans la scène B : c'est la scène qui est enregistrée");
+                e.copyScene (1, 2); quiet(); touch ("Doorn", 0, 0.1); e.save (A); e.press (0); e.press (2);
+                check (e.scene() == 2 && std::abs (fxOf ("Doorn")->params[0] - 0.1) < 1e-6 && std::abs (fxOf ("Holyverb")->params[1] - 0.95) < 1e-6 && std::abs (lvl() - 1.0) < 1e-6, tag + "scène C partie de B");
+                e.press (1);
+                check (std::abs (fxOf ("Doorn")->params[0] - 0.5) < 1e-6 && std::abs (fxOf ("Holyverb")->params[1] - 0.95) < 1e-6, tag + "C puis B : B n'a pas pris le réglage de C");
+                // autre preset puis retour : le preset revient à son propre son
+                e.load (B); const bool other = e.scene() == 0 && std::abs (fxOf ("Doorn")->params[0] - 0.8) < 1e-6 && std::abs (fxOf ("Doorn")->params[1] - 0.5) < 1e-6 && fxOf ("Pipeline")->enabled && std::abs (lvl() - 2.0) < 1e-6;
+                e.load (A);
+                check (other && e.scene() == 0 && fxOf ("Pipeline")->enabled && std::abs (fxOf ("Doorn")->params[1] - 0.4) < 1e-6 && std::abs (fxOf ("Holyverb")->params[1] - 0.5) < 1e-6 && std::abs (lvl() + 3.0) < 1e-6 && ! e.modified(),
+                       tag + "15A (scène B) -> 15B -> 15A : 15B intact, 15A revient sur la scène A");
+                // projet rouvert dans une scène
+                e.press (1);
+                {
+                    const auto t = e.toTree(), lib = e.banksTree(); e.fromTree (t); if (pre) e.replacePresets (lib); ticks (100);       // STUDIO : sans la bibliothèque des presets
+                    const bool kept = e.scene() == 1 && e.mode() == OctopusEngine::sceneMode && ! e.modified() && ! fxOf ("Pipeline")->enabled;
+                    e.press (0);
+                    check (kept && fxOf ("Pipeline")->enabled && std::abs (fxOf ("Holyverb")->params[1] - 0.5) < 1e-6 && ! e.modified(), tag + "projet rouvert sur la scène B : rien ne bouge, A revient d'un appui");
+                }
+                // effet ajouté et ordre changé pendant une scène
+                if (! pre) e.save (A);                                          // réglages relus (projet ouvert sans la bibliothèque)
+                e.press (1); e.refreshNow();
+                e.addFx ({ "VST3: ReaEQ (Cockos)", "" }, 0);
+                const bool st = e.chainModified();
+                e.save (A);
+                check (st && e.scene() == 1 && ! e.modified() && e.preset (A).entries.size() == 4 && std::abs (fxOf ("Doorn")->params[1] - 0.9) < 1e-6 && ! fxOf ("Pipeline")->enabled,
+                       tag + "effet ajouté dans la scène B puis SAVE : tout est enregistré");
+                e.press (0); const bool a1 = fxOf ("Pipeline")->enabled && std::abs (fxOf ("Doorn")->params[1] - 0.4) < 1e-6 && ! e.modified();
+                e.moveBlock (blk ("Holyverb"), 0); e.save (A); e.press (2);
+                check (a1 && names (*live()).contains ("Holyverb > ReaEQ > Doorn") && std::abs (fxOf ("Doorn")->params[0] - 0.1) < 1e-6 && std::abs (fxOf ("Holyverb")->params[1] - 0.95) < 1e-6 && ! fxOf ("Pipeline")->enabled,
+                       tag + "blocs déplacés : les scènes suivent leurs effets");
+                // capture (ou IR) changée dans un plugin pendant une scène : enregistrée avec le preset
+                {
+                    e.press (1); e.refreshNow();
+                    fxOf ("Pipeline")->state = "autre-capture"; quiet(); touch ("Doorn", 2, 0.6);
+                    e.save (A);
+                    const bool sc1 = e.scene() == 1 && ! e.modified() && std::abs (fxOf ("Doorn")->params[2] - 0.6) < 1e-6 && ! fxOf ("Pipeline")->enabled;
+                    e.load (B); e.load (A);
+                    check (sc1 && fxOf ("Pipeline")->state == "autre-capture" && std::abs (fxOf ("Doorn")->params[2] - 0.35) < 1e-6 && fxOf ("Pipeline")->enabled, tag + "capture changée dans la scène B : gardée avec le preset, le reste de A n'a pas bougé");
+                }
+                // preset choisi dans la fenêtre d'un plugin (tous ses réglages changent, REAPER ne signale que le dernier)
+                {
+                    e.press (0); quiet();
+                    fxOf ("Doorn")->params = { 0.91, 0.92, 0.93 }; touch ("Doorn", 2, 0.94);
+                    e.press (1); e.press (0);
+                    check (std::abs (fxOf ("Doorn")->params[0] - 0.5) < 1e-6 && std::abs (fxOf ("Doorn")->params[1] - 0.4) < 1e-6 && std::abs (fxOf ("Doorn")->params[2] - 0.35) < 1e-6 && ! e.modified(),
+                           tag + "preset du plugin changé sans SAVE : la scène rappelée est celle enregistrée");
+                }
+                // copie, annulation, effacement
+                e.press (0); e.save (D);
+                check (e.current() == D && e.sceneCount (D) == 3 && e.scene() == 0, tag + "preset enregistré en 15D : avec ses scènes");
+                e.load (A); e.press (2); e.save (X);
+                check (e.current() == X && e.sceneCount (X) == 0 && std::abs (fxOf ("Doorn")->params[0] - 0.1) < 1e-6 && std::abs (e.level (X) - 1.0) < 1e-6 && std::abs (lvl() - 1.0) < 1e-6 && e.sceneCount (A) == 3,
+                       tag + "scène C enregistrée en 16A : un preset à part, avec le son et le niveau entendus");
+                e.load (A); e.press (2); e.clearScene (2);
+                const bool gone = e.scene() == 0 && e.sceneCount (A) == 2 && ! e.modified();
+                e.undoPresets(); ticks (3);
+                check (gone && e.sceneCount (A) == 3, tag + "scène effacée puis UNDO");
+                e.press (2); e.setMode (OctopusEngine::presetMode); e.press (0);
+                check (e.current() == A && e.scene() == 0 && std::abs (fxOf ("Doorn")->params[0] - 0.5) < 1e-6, tag + "mode PRESET, appui sur le preset en cours : retour à son propre son");
+                // « Save the current sound in scene A » depuis C
+                e.setMode (OctopusEngine::sceneMode); e.press (2); e.saveScene (0);
+                check (e.scene() == 0 && std::abs (fxOf ("Doorn")->params[0] - 0.1) < 1e-6 && ! e.modified() && std::abs (lvl() - 1.0) < 1e-6, tag + "son de C enregistré dans A");
+                e.setMode (OctopusEngine::presetMode);
+                // import : les scènes sont dans le fichier des banks
+                const auto bt = e.banksTree(); e.clear (A); e.replacePresets (bt);
+                check (e.sceneCount (A) == 3 && e.preset (A).scenes[1].name == "Refrain" && e.preset (A).scenes[1].vals.size() == 4, tag + "scènes écrites et relues dans le fichier des banks");
+            }
+            if (pre) { e.setPreload (false); }
+            check (names (tr).startsWith ("[OCTO] > ") && gUndoOpen == 0 && gRefresh == 0, tag + "fin : " + names (tr));
+            for (size_t i = gTracks.size(); i-- > 0;) if (gTracks[i]->ext["nh_octopus_slot"].isNotEmpty()) gTracks.erase (gTracks.begin() + (long) i);
+        }
+        gRealParams = false; gParent = nullptr; gTouchTrack = -1;
+        OctoSettings::commit (juce::XmlElement ("OctopusSettings"));
+        if (hadSet) fSet.replaceWithText (setBefore); else fSet.deleteFile();
     }
 
     // nuancier : les réglages de couleur / glow ne sont écrits sur le disque qu'une fois, à la fermeture

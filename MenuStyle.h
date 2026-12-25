@@ -42,7 +42,7 @@ namespace MenuStyle
         if (s.startsWith ("move")) return icoMove;
         if (s.startsWith ("remove") || s.startsWith ("delete") || s.startsWith ("unsplit")) return icoRemove;
         if (s.contains ("bypass") || s.startsWith ("turn") || s.startsWith ("on ") || s.startsWith ("switch")) return icoBypass;
-        if (s.startsWith ("mixer") || s.startsWith ("mix")) return icoMix;
+        if (s.startsWith ("mixer") || s.startsWith ("mix") || s.startsWith ("level")) return icoMix;
         if (s.contains ("a <-> b") || s.contains ("swap")) return icoSwap;
         if (s.startsWith ("preset") || s.startsWith ("rename") || s.startsWith ("user preset")) return icoPreset;
         return icoNone;

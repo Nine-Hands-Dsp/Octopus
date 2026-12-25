@@ -73,7 +73,16 @@ public:
     void slotsDrop() override;
     int  slotsPresent() override;
     int  slotActive() const override { return slotWanted; }
+    bool slotSwap (int a, int b) override;
     void slotSyncMix() override;
+    bool setLevel (int slot, double dB) override;
+    void dropHomeLevel() override;
+    bool meter (int session) override;
+    bool loudness (double& lufs, double& seconds) override;
+    bool lastTouched (int& index, int& param) override;
+    double tempo() override;
+    bool setTempo (double bpm, bool undoPoint) override;
+    bool recording() override;
     juce::StringArray midiInputs() override;
     juce::String midiTrack (const juce::String& device) override;
     void cleanOrphans() override;
@@ -144,6 +153,12 @@ private:
     bool scanFresh (const ScanMemo& m, int count) const { return m.count == count && nowMs() - m.ms < 1000.0; }
     double mixSeen[7] {}; int mixSlot = -2; double mixMs = -1.0e9;
     struct FolderMemo { double home = 0, midi = 0, ms = -1.0e9; int count = -1; } folderSeen;
+    // v1.19.0 : effet de niveau en fin de chaîne (piste -> position), caché aux autres fonctions
+    struct LevelMemo { int count = -1, raw = -1; juce::String guid; double ms = -1.0e9; };
+    std::map<void*, LevelMemo> levelMemo;
+    double levelWant[8] {};
+    int  levelIndex (void* tr, int count = -1);         // toujours la dernière place, -1 si absent
+    int  addLevel (void* tr);
     void relocate();                                    // retrouve « soi » (Octopus ou le repère) après un changement de chaîne
     void setSlotOpen (void* tr, bool open);
 

@@ -7,7 +7,7 @@
  #include "ReaperBridge.h"
 #endif
 
-const char* const OctopusProcessor::kTargetIds[OctopusEngine::numTargets] = { "fsA", "fsB", "fsC", "fsD", "bankDown", "bankUp", "mode", "tuner", "fsE", "fsF" };
+const char* const OctopusProcessor::kTargetIds[OctopusEngine::numTargets] = { "fsA", "fsB", "fsC", "fsD", "bankDown", "bankUp", "mode", "tuner", "fsE", "fsF", "tapTempo", "sceneMode" };
 
 juce::AudioProcessorValueTreeState::ParameterLayout OctopusProcessor::layout()
 {
@@ -69,8 +69,56 @@ OctopusProcessor::OctopusProcessor (bool demoChain)
         if (w.blockSize1 > 0) outCc[(size_t) w.startIndex1] = (juce::uint8) juce::jlimit (0, 127, cc);
         else if (w.blockSize2 > 0) outCc[(size_t) w.startIndex2] = (juce::uint8) juce::jlimit (0, 127, cc);
     };
+    // v1.19.0 : égalisation des presets : la guitare est enregistrée quelques secondes, puis rejouée dans chaque preset
+    engine->onDi = [this] (int mode)
+    {
+        if (mode == 2) { diRestart = true; diMode = 2; return; }
+        diMode = 0;
+        while (diBusy.load()) juce::Thread::sleep (1);              // le thread audio a fini de s'en servir
+        if (mode == 0) return;
+        diBuf.setSize (2, (int) (sampleRate * OctopusEngine::kMatchSeconds), false, true, true);
+        diLen = 0; diArmed = false; diMode = 1;
+    };
+    engine->diSeconds = [this] { return (double) diLen.load() / sampleRate; };
     storeEngineState();
     startTimerHz (30);
+}
+
+// son de la guitare enregistré (mode 1, dès qu'on joue), ou remplacé par cet enregistrement en boucle (mode 2)
+void OctopusProcessor::processDi (juce::AudioBuffer<float>& b)
+{
+    diBusy = true;
+    const int mode = diMode.load(), n = b.getNumSamples(), nch = juce::jmin (2, b.getNumChannels()), size = diBuf.getNumSamples();
+    if (mode == 1 && nch > 0)
+    {
+        if (! diArmed && b.getMagnitude (0, n) > 0.004f) diArmed = true;            // -48 dB : on a commencé à jouer
+        const int at = diLen.load(), k = juce::jmin (n, size - at);
+        if (diArmed && k > 0)
+        {
+            for (int c = 0; c < 2; ++c) diBuf.copyFrom (c, at, b, juce::jmin (c, nch - 1), 0, k);
+            diLen = at + k;
+        }
+    }
+    else if (mode == 2 && nch > 0)
+    {
+        if (diRestart.exchange (false)) diPos = 0;
+        const int len = diLen.load();
+        const float edge = 1.0f / (0.005f * (float) sampleRate);
+        for (int i = 0; i < n && len > 0; ++i)
+        {
+            const float g = juce::jmin (1.0f, (float) diPos * edge, (float) (len - 1 - diPos) * edge);
+            for (int c = 0; c < nch; ++c) b.setSample (c, i, diBuf.getSample (c, diPos) * g);
+            if (++diPos >= len) diPos = 0;
+        }
+        diBack = (int) (0.020 * sampleRate);
+    }
+    else if (diBack > 0)                                                             // retour au son de la guitare, en douceur
+    {
+        const int whole = (int) (0.020 * sampleRate);
+        for (int i = 0; i < n && diBack > 0; ++i, --diBack)
+            for (int c = 0; c < nch; ++c) b.getWritePointer (c)[i] *= 1.0f - (float) diBack / (float) whole;
+    }
+    diBusy = false;
 }
 
 static juce::MemoryBlock binOf (const juce::ValueTree&);
@@ -397,6 +445,8 @@ void OctopusProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         const int nOut = juce::jmin (2, getTotalNumOutputChannels()), nIn = getTotalNumInputChannels();
         if (nIn == 1 && nOut == 2) buffer.copyFrom (1, 0, buffer, 0, 0, buffer.getNumSamples());
     }
+
+    if (diMode.load (std::memory_order_relaxed) != 0 || diBack > 0) processDi (buffer);       // v1.19.0
 
     // accordeur intégré en mode MUTE : silence en sortie (la guitare reste lue par l'accordeur juste au-dessus)
     if (innerOn.load (std::memory_order_relaxed) && innerMute.load (std::memory_order_relaxed)) buffer.clear();

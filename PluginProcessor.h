@@ -107,6 +107,12 @@ private:
     std::atomic<bool> eatPc { true }, eatAllCc { false };
     std::array<std::atomic<bool>, 128> eatCc {};
     juce::MidiBuffer passMidi;
+    // v1.19.0 : enregistrement de la guitare pour égaliser les presets
+    juce::AudioBuffer<float> diBuf;
+    std::atomic<int> diMode { 0 }, diLen { 0 };
+    std::atomic<bool> diRestart { false }, diBusy { false };
+    bool diArmed = false; int diPos = 0, diBack = 0;                 // thread audio
+    void processDi (juce::AudioBuffer<float>&);
     // CC envoyés aux effets suivants par les doubles appuis (thread de messages -> thread audio, sans verrou)
     juce::AbstractFifo outFifo { 64 };
     std::array<juce::uint8, 64> outCc {};

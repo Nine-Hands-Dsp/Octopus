@@ -41,6 +41,10 @@ namespace OctoSettings
         x.setAttribute (key, v);
         commit (x);
     }
+    // v1.19.0 : sens de la pédale d'expression, commun à tous les projets et à toutes les pédales (-1 = jamais choisi)
+    inline int expInvert() { auto x = current(); return x != nullptr && x->hasAttribute ("expInvert") ? (x->getIntAttribute ("expInvert") != 0 ? 1 : 0) : -1; }
+    inline void setExpInvert (bool on) { setText ("expInvert", on ? "1" : "0"); }
+
     // indice de taille (0 = 50 %, 1 = 60 %, 2 = 75 %, 3 = 100 %) ; 60 % si rien n'a été choisi
     inline int defaultSize()
     {

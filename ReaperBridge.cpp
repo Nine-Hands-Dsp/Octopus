@@ -143,6 +143,9 @@ struct ReaperBridge::Api
     bool  (*SetToggleCommandState) (int section, int cmd, int state) = nullptr;
     void  (*RefreshToolbar2) (int section, int cmd) = nullptr;
     int   (*GetNumMIDIInputs)() = nullptr;                                                       // v1.18.134
+    bool  (*GetLastTouchedFX) (int* tracknumber, int* fxnumber, int* paramnumber) = nullptr;      // v1.19.0
+    double (*Master_GetTempo)() = nullptr;
+    void  (*SetCurrentBPM) (void* proj, double bpm, bool wantUndo) = nullptr;
     bool  (*GetMIDIInputName) (int dev, char* nameOut, int sz) = nullptr;
 
     bool core() const
@@ -272,6 +275,9 @@ void ReaperBridge::resolve()
     getApi (reaper, a.SetToggleCommandState, "SetToggleCommandState");
     getApi (reaper, a.RefreshToolbar2, "RefreshToolbar2");
     getApi (reaper, a.GetMIDIInputName, "GetMIDIInputName");
+    getApi (reaper, a.GetLastTouchedFX, "GetLastTouchedFX");
+    getApi (reaper, a.Master_GetTempo, "Master_GetTempo");
+    getApi (reaper, a.SetCurrentBPM, "SetCurrentBPM");
 }
 
 // la piste qui héberge CETTE instance (pas les autres pistes du projet) : armée ? REAPER enregistre-t-il ?
@@ -313,7 +319,7 @@ int ReaperBridge::rawCount (bool rec)
 
 bool ReaperBridge::validIndex (int i)
 {
-    return track != nullptr && i >= 0 && i < rawCount (chainFlag != 0);
+    return track != nullptr && i >= 0 && i < count();
 }
 
 bool ReaperBridge::looksLikeOctopus (int raw)
@@ -430,8 +436,113 @@ juce::String ReaperBridge::trackName()
 
 int ReaperBridge::count()
 {
-    return rawCount (chainFlag != 0);
+    const int n = rawCount (chainFlag != 0);
+    return chainFlag == 0 && track != nullptr && levelIndex (track, n) >= 0 ? n - 1 : n;          // v1.19.0 : l'effet de niveau ne se voit pas
 }
+
+// ------------------------------------------------------------------ v1.19.0 : niveau de sortie d'un preset
+int ReaperBridge::levelIndex (void* tr, int n)
+{
+    if (tr == nullptr) return -1;
+    if (n < 0) n = api->TrackFX_GetCount (tr);
+    auto& m = levelMemo[tr];
+    // appelé à chaque lecture de la chaîne : tant que le nombre d'effets ne change pas, la réponse est gardée 0,3 s
+    if (m.count == n && nowMs() - m.ms < (m.raw < 0 ? 3000.0 : 300.0)) return m.raw;
+    if (m.count == n && m.raw >= 0 && guidOf (tr, m.raw) == m.guid) { m.ms = nowMs(); return m.raw; }
+    if (levelMemo.size() > 64) { levelMemo.clear(); return levelIndex (tr); }
+    int at = -1;
+    for (int i = n; --i >= 0 && at < 0;)
+    {
+        char buf[1024] = {};
+        if (! (api->TrackFX_GetNamedConfigParm != nullptr && api->TrackFX_GetNamedConfigParm (tr, i, "fx_name", buf, (int) sizeof (buf))))
+            api->TrackFX_GetFXName (tr, i, buf, (int) sizeof (buf));
+        if (Routing::isLevel (utf8 (buf))) at = i;
+    }
+    if (at >= 0 && at < n - 1) { api->TrackFX_CopyToTrack (tr, at, tr, n - 1, true); at = n - 1; }      // un effet ajouté après lui : il repasse au bout
+    m.count = n; m.raw = at; m.ms = nowMs();
+    m.guid = at >= 0 ? guidOf (tr, at) : juce::String();
+    return at;
+}
+
+int ReaperBridge::addLevel (void* tr)
+{
+    if (tr == nullptr || ! Routing::install (routingFolder())) return -1;
+    const int pos = api->TrackFX_AddByName (tr, ("JS:NINE HANDS/Routing/" + juce::String (Routing::levelFile())).toRawUTF8(), false, -1);
+    levelMemo.erase (tr);
+    selfMemo.raw = -1;
+    if (pos < 0) return -1;
+    if (api->TrackFX_GetOpen != nullptr && api->TrackFX_GetOpen (tr, pos)) api->TrackFX_Show (tr, pos, 2);      // REAPER peut ouvrir la fenêtre d'un effet ajouté
+    return levelIndex (tr);
+}
+
+bool ReaperBridge::setLevel (int slot, double dB)
+{
+    if (juce::isPositiveAndBelow (slot, 8)) levelWant[slot] = dB;
+    if (! ready() || chainFlag != 0 || api->TrackFX_SetParam == nullptr || api->TrackFX_GetParam == nullptr) return false;
+    void* tr = slot < 0 ? track : slotTrack (slot);
+    if (tr == nullptr) return false;
+    int r = levelIndex (tr);
+    if (r < 0)
+    {
+        if (std::abs (dB) < 0.05) return true;                                 // 0 dB : aucun effet à ajouter
+        r = addLevel (tr);
+        if (r < 0) return false;
+    }
+    double mn = 0, mx = 0;
+    if (std::abs (api->TrackFX_GetParam (tr, r, Routing::lvGain, &mn, &mx) - dB) > 0.001) api->TrackFX_SetParam (tr, r, Routing::lvGain, dB);
+    if (api->TrackFX_GetEnabled != nullptr && ! api->TrackFX_GetEnabled (tr, r)) api->TrackFX_SetEnabled (tr, r, true);
+    return true;
+}
+
+// presets pré-chargés : la piste d'Octopus envoie le son de la guitare aux presets, elle ne doit rien y changer
+void ReaperBridge::dropHomeLevel()
+{
+    if (! ready() || home == nullptr || chainFlag != 0) return;
+    if (const int r = levelIndex (home); r >= 0) { api->TrackFX_Delete (home, r); levelMemo.erase (home); selfMemo.raw = -1; ready(); }
+}
+
+bool ReaperBridge::meter (int session)
+{
+    if (! ready() || chainFlag != 0 || api->TrackFX_SetParam == nullptr) return false;
+    int r = levelIndex (track);
+    if (r < 0) { if (session == 0) return true; r = addLevel (track); }
+    return r >= 0 && api->TrackFX_SetParam (track, r, Routing::lvSession, (double) session);
+}
+
+bool ReaperBridge::loudness (double& lufs, double& seconds)
+{
+    if (track == nullptr || api->TrackFX_GetParam == nullptr) return false;
+    const int r = levelIndex (track);
+    if (r < 0) return false;
+    double mn = 0, mx = 0;
+    lufs = api->TrackFX_GetParam (track, r, Routing::lvLoudness, &mn, &mx);
+    seconds = api->TrackFX_GetParam (track, r, Routing::lvSeconds, &mn, &mx);
+    return true;
+}
+
+// ------------------------------------------------------------------ v1.19.0 : dernier réglage touché, tempo
+bool ReaperBridge::lastTouched (int& index, int& param)
+{
+    if (track == nullptr || api->GetLastTouchedFX == nullptr || api->GetMediaTrackInfo_Value == nullptr) return false;
+    int tn = -1, fn = -1, pn = -1;
+    if (! api->GetLastTouchedFX (&tn, &fn, &pn) || (tn >> 16) != 0 || fn < 0 || pn < 0) return false;       // mot haut : effet d'un objet
+    if ((fn & ~0xffffff) != chainFlag || tn != (int) api->GetMediaTrackInfo_Value (track, "IP_TRACKNUMBER")) return false;
+    fn &= 0xffffff;
+    if (fn >= count() || fn == selfRaw) return false;
+    index = fn; param = pn;
+    return true;
+}
+
+double ReaperBridge::tempo() { return api != nullptr && api->Master_GetTempo != nullptr ? api->Master_GetTempo() : 0.0; }
+
+bool ReaperBridge::setTempo (double bpm, bool undoPoint)
+{
+    if (api == nullptr || api->SetCurrentBPM == nullptr) return false;
+    api->SetCurrentBPM (project, bpm, undoPoint);
+    return true;
+}
+
+bool ReaperBridge::recording() { return api != nullptr && api->GetPlayStateEx != nullptr && (api->GetPlayStateEx (project) & 4) != 0; }
 
 FxInfo ReaperBridge::info (int i)
 {
@@ -660,11 +771,12 @@ bool ReaperBridge::capture (juce::StringArray& entries, int& selfPos, juce::Stri
     if (! trackChunk (track, chunk)) { error = "Could not read the track state"; return false; }
     juce::StringArray all;
     ChainChunk::extract (chunk, chainFlag != 0, all);
-    if (all.size() != count())
+    if (all.size() != rawCount (chainFlag != 0))
     {
-        error = "FX chain not readable (" + juce::String (all.size()) + " / " + juce::String (count()) + ")";
+        error = "FX chain not readable (" + juce::String (all.size()) + " / " + juce::String (rawCount (chainFlag != 0)) + ")";
         return false;
     }
+    if (all.size() == count() + 1) all.remove (all.size() - 1);          // v1.19.0 : le niveau est un réglage du preset, pas un effet
     for (int i = 0; i < all.size(); ++i)
     {
         if (i == selfRaw) { selfPos = entries.size(); continue; }
@@ -1606,6 +1718,8 @@ bool ReaperBridge::slotBuild (int k, const juce::String& label, const juce::Stri
     {
         juce::StringArray chain (entries);
         chain.insert (juce::jlimit (0, chain.size(), selfPos), Routing::slotEntry());
+        if (std::abs (levelWant[k]) >= 0.05) chain.add (Routing::levelEntry (levelWant[k]));             // v1.19.0
+        levelMemo.clear();
         juce::String tc;
         if (! trackChunk (tr, tc)) error = "Could not read the preset track";
         else if (! api->SetTrackStateChunk (tr, ChainChunk::withChain (tc, chain).toRawUTF8(), false)) error = "REAPER refused the preset";
@@ -1637,7 +1751,7 @@ bool ReaperBridge::slotBuild (int k, const juce::String& label, const juce::Stri
                 api->SetMediaTrackInfo_Value (tr, prm, api->GetMediaTrackInfo_Value (home, prm));
             const int got = api->TrackFX_GetCount (tr);
             ok = got == chain.size() && si >= 0;
-            if (! ok && error.isEmpty()) error = got != chain.size() ? "Some plug-ins of the preset are missing (" + juce::String (got - 1) + " / " + juce::String (entries.size()) + ")"
+            if (! ok && error.isEmpty()) error = got != chain.size() ? "Some plug-ins of the preset are missing (" + juce::String (juce::jmax (0, got - 1 - (chain.size() - 1 - entries.size()))) + " / " + juce::String (entries.size()) + ")"
                                                                      : "Could not route Octopus's track to the preset track";
             if (k == slotWanted) { api->SetMediaTrackInfo_Value (tr, "I_FXEN", 1.0); if (si >= 0) api->SetTrackSendInfo_Value (home, 0, si, "B_MUTE", 0.0); setSlotOpen (tr, true); }
         }
@@ -1670,6 +1784,18 @@ bool ReaperBridge::slotActivate (int k)
     return ready() && track == tr;
 }
 
+bool ReaperBridge::slotSwap (int a, int b)
+{
+    if (! slotsAvailable() || home == nullptr || a == b) return false;
+    auto* ta = slotTrack (a); auto* tb = slotTrack (b);
+    if (ta == nullptr || tb == nullptr) return false;
+    for (auto [tr, k] : { std::make_pair (ta, b), std::make_pair (tb, a) }) { setTrackName (tr, slotName (k)); setTrackExt (tr, "nh_octopus_slot", selfGuid + " " + juce::String (k)); }
+    slotCache[a] = tb; slotCache[b] = ta;
+    std::swap (levelWant[a], levelWant[b]);
+    if (slotWanted == a) slotWanted = b; else if (slotWanted == b) slotWanted = a;
+    return ready();
+}
+
 void ReaperBridge::slotProcessing (int k, bool on)
 {
     if (k == slotWanted && ! on) return;
@@ -1693,6 +1819,7 @@ void ReaperBridge::slotsDrop()
             deleteOwnTrack (tr);
             slotCache[k] = nullptr;
         }
+    levelMemo.clear();
     api->SetMediaTrackInfo_Value (home, "B_MAINSEND", 1.0);
     slotWanted = -1;
     if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (-1);

@@ -13,10 +13,10 @@ class OctopusEngine
 {
 public:
     static constexpr int kBanks = 16, kSlots = 6, kPresets = kBanks * kSlots, kFs = 6, kKeys = kFs;   // A B C D E F (E = A+B, F = C+D) ; 6 presets par bank
-    enum Mode { presetMode = 0, stompMode = 1 };
+    enum Mode { presetMode = 0, stompMode = 1, sceneMode = 2 };
 
     // commandes pilotables en MIDI (CC appris) ou par les paramètres du plugin
-    enum Target { fsA, fsB, fsC, fsD, bankDown, bankUp, modeToggle, tunerToggle, fsE, fsF, numTargets };
+    enum Target { fsA, fsB, fsC, fsD, bankDown, bankUp, modeToggle, tunerToggle, fsE, fsF, tapTarget, sceneTarget, numTargets };
     static juce::String targetName (int t);
 
     struct Preset
@@ -35,6 +35,16 @@ public:
         // v1.18.114 : position des potards de chaque plugin (valeurs normalisées de REAPER, « v0,v1,... »), vide si inconnue :
         // même plugin, même capture / IR / mode, potards différents -> les potards sont tournés, rien n'est rechargé
         juce::StringArray params;
+        double level = 0.0;                 // v1.19.0 : niveau de sortie du preset, en dB (gardé tout de suite, sans SAVE)
+        // v1.19.0 : réglages commandés par la pédale d'expression (position de l'effet, numéro et nom du paramètre)
+        struct Exp { int block = 0, param = 0, cc = -1, ch = 0; juce::String name; float lo = 0.0f, hi = 1.0f; };
+        std::vector<Exp> exp;
+        // v1.19.0 : scènes : A est le son du preset ; B à F en sont des variantes (blocs allumés, réglages différents, niveau)
+        struct SceneVal { int block = 0, param = 0; double v = 0.0; };
+        struct Scene { juce::String name; bool saved = false; juce::StringArray on; std::vector<SceneVal> vals; double level = 0.0; };
+        std::array<Scene, kKeys> scenes;
+        std::vector<SceneVal> sceneBase;    // projet ouvert sans la bibliothèque des presets : valeurs du preset pour les réglages des scènes
+        juce::StringArray loose;            // réglages des plugins dont l'état ne donne pas les potards (params vide)
     };
 
     explicit OctopusEngine (ChainHost& host);
@@ -168,11 +178,16 @@ public:
     void bankStep (int delta);
     void setBank (int b);
     int current() const noexcept { return cur; }
-    bool modified() const noexcept { return cur >= 0 && sigLoaded.isNotEmpty() && sigLoaded != signature(); }
+    bool chainModified() const { return cur >= 0 && sigLoaded.isNotEmpty() && sigLoaded != signature(); }       // effets ajoutés, déplacés, allumés...
+    bool modified() const { return chainModified() || knobsModified (cur); }                                     // v1.19.0 : ou un potard bougé
+    bool knobsModified (int idx) const { const auto it = edits.find (idx); return it != edits.end() && ! it->second.empty(); }
+    void setParamByHand (int chainIndex, int param, double v);         // réglage changé depuis l'écran d'Octopus
+    void noteParam (int chainIndex, int param, bool byHand = true);    // ce réglage diffère-t-il du preset enregistré ?
+    void markEdited (int chainIndex);                                  // plusieurs réglages changés d'un coup (preset du plugin)
     const Preset& preset (int idx) const { return presets[(size_t) juce::jlimit (0, kPresets - 1, idx)]; }
     static juce::String label (int idx);    // 0 -> "1A"
     juce::String displayName (int idx) const;
-    bool load (int idx);
+    bool load (int idx, bool revert = false);        // revert : preset déjà en cours et modifié -> retour au son enregistré
     // v1.18.118 : presets pré-chargés (chaque preset de la bank sur sa piste cachée, changement instantané)
     bool preloadOn() const noexcept { return preload; }
     bool setPreload (bool on);
@@ -185,6 +200,57 @@ public:
     bool canPaste() const { return hasClip; }
     void paste (int idx);
     void swapPresets (int a, int b);
+    // v1.19.0 : annuler / refaire dans BANKS (SAVE, PASTE, CLEAR, déplacer, renommer, importer, égaliser)
+    bool canUndo() const { return ! undoList.empty(); }
+    bool canRedo() const { return ! redoList.empty(); }
+    juce::String undoName() const { return undoList.empty() ? juce::String() : undoList.back().what; }
+    juce::String redoName() const { return redoList.empty() ? juce::String() : redoList.back().what; }
+    bool undoPresets() { return history (undoList, redoList, "Undo : "); }
+    bool redoPresets() { return history (redoList, undoList, "Redo : "); }
+    // v1.19.0 : nom des banks
+    juce::String bankName (int b) const { return bankNames[(size_t) juce::jlimit (0, kBanks - 1, b)]; }
+    void setBankName (int b, const juce::String& name);
+    // v1.19.0 : niveau de sortie d'un preset, et égalisation de ceux de la bank affichée
+    double level (int idx) const { return preset (idx).level; }
+    void setLevel (int idx, double dB);
+    static constexpr double kMaxLevel = 24.0;
+    void startMatch();                                  // on joue quelques secondes, puis Octopus rejoue ce son dans chaque preset
+    void cancelMatch (const juce::String& why = {});
+    bool matching() const noexcept { return match.phase != 0; }
+    int  matchPreset() const { return match.phase >= 3 && match.at < match.list.size() ? match.list[match.at] : -1; }
+    std::function<void (int)> onDi;                     // 0 = son normal, 1 = enregistre la guitare, 2 = rejoue l'enregistrement depuis le début
+    std::function<double()> diSeconds;                  // secondes enregistrées
+    static constexpr double kMatchSeconds = 4.0;
+
+    // v1.19.0 : scènes du preset en cours (footswitchs A-F en mode SCENE)
+    int  scene() const noexcept { return sc; }
+    bool sceneSaved (int f) const { return cur >= 0 && juce::isPositiveAndBelow (f, kKeys) && (f == 0 ? preset (cur).saved : preset (cur).scenes[(size_t) f].saved); }
+    juce::String sceneName (int f) const;               // nom à l'écran (« - » : vide)
+    juce::String sceneOwnName (int f) const { return cur >= 0 && juce::isPositiveAndBelow (f, kKeys) ? preset (cur).scenes[(size_t) f].name : juce::String(); }
+    int  sceneCount (int idx) const;                    // 0 = aucune, sinon A comprise
+    bool applyScene (int f);
+    bool saveScene (int f);
+    void renameScene (int f, const juce::String& name);
+    void copyScene (int from, int to);
+    void clearScene (int f);
+    double sceneLevel (int f) const { return cur >= 0 && juce::isPositiveAndBelow (f, kKeys) ? preset (cur).scenes[(size_t) f].level : 0.0; }
+    void setSceneLevel (int f, double dB);
+
+    // v1.19.0 : tap tempo (tempo de REAPER)
+    void tapTempo();
+    bool tapFlash() const { return juce::Time::getMillisecondCounterHiRes() < tapLitUntil; }
+    static bool isTap (const juce::String& key) { return key == "tap"; }
+
+    // v1.19.0 : pédale d'expression sur un réglage de l'écran (gardée avec le preset)
+    struct ExpLink { juce::String guid, name; int param = 0, cc = -1, ch = 0; float lo = 0.0f, hi = 1.0f; };
+    const ExpLink* expOf (const juce::String& guid, int param) const;
+    void learnExp (int chainIndex, int param);          // attend que la pédale bouge
+    void cancelExpLearn() { expLearn = {}; }
+    bool learningExp (const juce::String& guid, int param) const { return expLearn.guid.isNotEmpty() && expLearn.guid == guid && expLearn.param == param; }
+    void setExpRange (const juce::String& guid, int param, float lo, float hi);
+    void clearExp (const juce::String& guid, int param);
+    bool expInverted() const noexcept { return expInv != 0; }
+    void setExpInverted (bool on);                      // commun à toutes les sessions et à toutes les pédales
 
     // Semitones : globale, mais un preset peut garder la sienne (rappelée à son chargement)
     int  presetSemi (int idx) const { return presets[(size_t) juce::jlimit (0, kPresets - 1, idx)].semi; }
@@ -203,6 +269,8 @@ public:
     // ---- MIDI
     void midiCc (int channel, int cc, int value);      // depuis la file du processeur (thread de messages)
     void midiProgram (int channel, int program);
+    static int presetOfProgram (int program);           // 0-95 -> preset, -1 sinon
+    static constexpr int kTapCode = 20000;              // tap tempo parmi les blocs d'un footswitch STOMP
     void paramInput (int target, float value);         // paramètre du plugin (automation / MIDI learn de REAPER)
     int learnTarget = -1;                               // en attente d'un CC
     void syncMidiTrack (bool announce);                 // v1.18.134 : piste cachée du contrôleur MIDI
@@ -256,6 +324,68 @@ private:
     int gen = 1, tickCount = 0;
 
     std::array<Preset, kPresets> presets;
+    std::array<juce::String, kBanks> bankNames;
+    // v1.19.0 : réglages changés depuis que le preset est enregistré (par preset : un preset pré-chargé garde les siens)
+    struct Edit { juce::String guid; int param = -1; double base = 0.0; bool hasBase = false; };
+    struct History { juce::String what; std::vector<std::pair<int, Preset>> presets; std::array<juce::String, kBanks> banks; int cur = -1; juce::String sig; std::vector<Edit> edits; };
+    std::vector<History> undoList, redoList;
+    void remember (const juce::String& what, const std::vector<int>& idx);
+    bool history (std::vector<History>& from, std::vector<History>& to, const juce::String& word);
+    void applyLevel (int idx);
+    int sc = 0;                                          // scène en cours (0 = le preset lui-même)
+    int slotScene[kSlots] {};                            // scène laissée sur la piste de chaque preset pré-chargé
+    juce::StringArray boundGuids;                        // effet (identifiant) de chaque bloc du preset en cours
+    bool bound = false;
+    void bindGuids();
+    int  boundIndex (int block) const;                   // bloc du preset -> indice REAPER, -1 si l'effet n'est plus là
+    struct LiveVal { juce::String guid; int param; double v; };
+    struct Live { std::map<juce::String, bool> on; std::vector<LiveVal> vals; };
+    Live captureLive();
+    Preset::Scene sceneFrom (const Live& l, const juce::StringArray& guids, const Preset::Scene& keep) const;
+    void setScene (int f, bool quietly, bool dropEdits = false);
+    static bool baseAt (const Preset& p, int block, int param, double& v);
+    double valueOf (int chainIndex, int param) const;
+    void setValue (int chainIndex, int param, double v);
+    juce::String readLoose (int chainIndex);
+    void ensureBase();
+    double baseAtMs = 0.0;
+    void recheckEdits();
+    bool store (int idx, int keepScene);
+    void swapSlots (int a, int b);
+    double levelNow (int idx) const { return preset (idx).saved ? preset (idx).level + (idx == cur && sc > 0 ? preset (idx).scenes[(size_t) sc].level : 0.0) : 0.0; }
+    struct Match { bool busy = false; int phase = 0, home = -1, session = 0; std::vector<int> list; size_t at = 0; double t0 = 0.0; std::map<int, double> lufs; } match;
+    void matchTick();
+    std::vector<double> taps; double tapLitUntil = 0.0; bool tapShown = false;
+    std::map<int, std::vector<Edit>> edits;
+    std::set<juce::String> performed;                   // réglages que la pédale fait bouger (jamais « EDITED »)
+    juce::String touchKey; double touchVal = 0.0, quietTouchUntil = 0.0, lastFxCcMs = 0.0; bool touchInit = false;
+    int auditIn = 90;                                   // contrôle unique à l'ouverture du projet (~3 s)
+    void pollTouched();
+    void auditEdits();
+    bool baseOf (int chainIndex, int param, double& v) const;
+    bool ignoredParam (int chainIndex, int param);
+    bool fxEdited (int chainIndex) const;
+    bool revertEdits();
+    juce::String unsaved() const;                        // presets quittés avec des réglages non enregistrés
+    juce::String slotChain[kSlots];                     // chaîne enregistrée de chaque preset pré-chargé (EDITED au retour)
+    // v1.19.0 : pédale d'expression
+    std::vector<ExpLink> expLinks;
+    struct ExpLearn { juce::String guid, name; int param = -1; std::map<int, std::set<int>> seen; } expLearn;
+    std::map<int, int> expPos;                          // dernière position reçue, par CC
+    std::map<int, std::pair<int, int>> expCal;          // course réelle de la pédale, par CC
+    bool calDirty = false, calLoaded = false; double calSavedMs = 0.0;
+    int expInv = 1; bool expInvChosen = false; int expInvAge = 0;
+    std::map<juce::String, int> invParam;               // « MIDI Pedal Invert » de chaque effet, -1 si absent
+    std::map<juce::String, bool> invSeen;
+    void syncPedalDirection();
+    void readExpSettings();
+    void saveCalibration();
+    double expX (int cc, int value) const;
+    void applyExp (const ExpLink& l, double x);
+    void applyExpAll();
+    void expsChanged();
+    void mapExps (const Preset& p);
+    std::vector<Preset::Exp> expPositions() const;
     Preset clip; bool hasClip = false;
     int cur = -1, viewBank = 0;
     Mode md = presetMode;
@@ -326,7 +456,7 @@ private:
     static constexpr double kSpillMs = 6000.0;          // durée laissée aux queues de l'ancien preset
     juce::String presetSig (int idx);
     bool buildSlot (int k, int idx, juce::String& err);
-    bool loadPreloaded (int idx);
+    bool loadPreloaded (int idx, bool revert = false);
     void preloadTick();
     void mapStomps (const Preset& p);
     bool crossBetter (const juce::StringArray& now, int nowSelf, const Preset* nowPreset, const Preset& p);   // v1.18.116

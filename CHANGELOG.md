@@ -1,5 +1,22 @@
 # Octopus — changelog
 
+## 1.19.0 (25 déc. 2026)
+- SCENE : nouveau mode à côté de PRESET et STOMP. Un preset peut avoir jusqu'à 6 scènes (A à F) : blocs allumés ou éteints, réglages différents, niveau. On passe de l'une à l'autre au footswitch, sans rien recharger. La scène A est le son du preset ; un réglage corrigé dans A suit dans les autres scènes, sauf là où elles sont différentes.
+- SCENE : clic droit sur un footswitch pour enregistrer le son du moment dans une scène, la renommer, partir d'une autre scène, régler son niveau ou l'effacer. SAVE enregistre la scène en cours.
+- Niveau de sortie par preset, réglable dans BANKS (- / + ou molette, clic sur la valeur pour revenir à 0).
+- MATCH LEVELS dans BANKS : on joue quelques secondes, Octopus met tous les presets de la bank au même volume que celui en cours.
+- EDITED apparaît aussi quand un réglage a été tourné, dans Octopus ou dans la fenêtre du plugin, et disparaît si on le remet à sa valeur. Un changement de preset prévient quand des réglages n'étaient pas enregistrés.
+- STUDIO : un réglage tourné sans SAVE ne passe plus dans le preset suivant.
+- BANKS : UNDO et REDO (SAVE, PASTE, CLEAR, renommer, déplacer, IMPORT, MATCH LEVELS, scènes).
+- BANKS : les presets se déplacent à la souris, sur un autre preset (échange) ou sur une autre bank (première place libre).
+- BANKS : chaque bank peut avoir un nom. Le nombre de scènes de chaque preset est affiché.
+- BANKS : un double-clic sur un preset à partir de la bank 2 chargeait un autre preset.
+- Pédale d'expression : clic droit sur un réglage du panneau, on bouge la pédale, puis on choisit le minimum et le maximum. Gardé avec le preset.
+- Pédale d'expression : son sens (normal ou inversé) se choisit une fois, pour toutes les sessions et toutes les pédales.
+- Tap tempo au footswitch (clic droit > STOMP : tap tempo, ou MIDI Learn) : règle le tempo de REAPER. Sans effet pendant un enregistrement.
+- Program Change : 65 à 96 rappellent les presets E et F (1 à 64 : A à D, comme avant).
+- BANKS et panneau des réglages : boutons sans cadre.
+
 ## 1.18.145 (25 déc. 2026)
 - Presets : un preset effacé (CLEAR) le reste. Il revenait à la session suivante.
 - Presets : annuler dans REAPER (Ctrl+Z) ne fait plus perdre les presets enregistrés depuis.

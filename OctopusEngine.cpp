@@ -16,7 +16,7 @@ OctopusEngine::OctopusEngine (ChainHost& h) : host (h)
 
 juce::String OctopusEngine::targetName (int t)
 {
-    static const char* n[numTargets] = { "Footswitch A", "Footswitch B", "Footswitch C", "Footswitch D", "Bank down", "Bank up", "PRESET / STOMP mode", "Tuner on / off", "Footswitch E (A+B)", "Footswitch F (C+D)" };
+    static const char* n[numTargets] = { "Footswitch A", "Footswitch B", "Footswitch C", "Footswitch D", "Bank down", "Bank up", "PRESET / STOMP mode", "Tuner on / off", "Footswitch E (A+B)", "Footswitch F (C+D)", "Tap tempo", "SCENE mode" };
     return n[juce::jlimit (0, numTargets - 1, t)];
 }
 
@@ -59,6 +59,13 @@ void OctopusEngine::tick()
     if (pendingFs >= 0 && juce::Time::getMillisecondCounterHiRes() - pendingAt >= kComboMs) pendingFs = -1;   // plus de double appui possible
     if (fillIdx >= 0 && juce::Time::getMillisecondCounterHiRes() >= fillAt) { const int f = fillIdx; fillIdx = -1; fillStates (f); }
     preloadTick();                                                             // v1.18.118
+    matchTick();                                                               // v1.19.0 : égalisation des presets en cours
+    pollTouched();                                                             // v1.19.0 : potard bougé dans une fenêtre d'effet
+    if (auditIn > 0 && ready && --auditIn == 0) { auditEdits(); ensureBase(); }
+    if (baseAtMs > 0.0 && juce::Time::getMillisecondCounterHiRes() > baseAtMs) { baseAtMs = 0.0; ensureBase(); }
+    if (tickCount % 15 == 9) syncPedalDirection();
+    if (tapShown && ! tapFlash()) { tapShown = false; ++gen; }
+    if (calDirty && juce::Time::getMillisecondCounterHiRes() - calSavedMs > 4000.0) saveCalibration();
     if (tickCount % 8 == 3) host.tidyWindowTitles();                          // v1.18.127 : titres des fenêtres d'effets
     if (tickCount % 10 == 7) syncMidiTrack (false);                           // v1.18.134 / 137 : pistes MIDI et Print (~3 fois par seconde)
     if (tickCount % 3 == 1) host.midiEditorSync();                             // v1.18.139 : fenêtre MIDI sur les lignes CC du pédalier
@@ -101,7 +108,9 @@ void OctopusEngine::syncMidiTrack (bool announce)
 std::map<int, juce::String> OctopusEngine::ccNames() const
 {
     auto m = PedalCc::custom();                             // insert ne remplace jamais un nom déjà là
-    for (int t = 0; t < fsE; ++t) if (const int c = cc[(size_t) t]; juce::isPositiveAndBelow (c, 120)) m.insert ({ c, targetName (t) });
+    for (int t = 0; t < numTargets; ++t)
+        if (t != fsE && t != fsF) if (const int c = cc[(size_t) t]; juce::isPositiveAndBelow (c, 120)) m.insert ({ c, targetName (t) });
+    for (auto& l : expLinks) if (juce::isPositiveAndBelow (l.cc, 120)) m.insert ({ l.cc, "Expression pedal" });
     for (auto& [c, n] : profileNames) m.insert ({ c, n });
     return m;
 }
@@ -208,6 +217,7 @@ void OctopusEngine::refreshNow()
         blk.clearQuick();
         for (int i = 0; i < fx.size(); ++i) if (! fx.getReference (i).isSelf) blk.add (i);
         ++gen;
+        bound = false;
     }
     grp = std::move (gs);
     roleOf = roles;
@@ -222,7 +232,12 @@ void OctopusEngine::refreshNow()
     }
     if (r && ! grp.empty()) syncGroups();
     if (r && host.tokenClash() && onTokenClash) onTokenClash();
-    if (r && sigPending) { sigPending = false; sigLoaded = signature(); ++gen; }
+    if (r && ! bound && ! inLoad && cur >= 0) bindGuids();       // v1.19.0
+    if (r && sigPending)
+    {
+        sigPending = false; sigLoaded = signature(); ++gen;
+        if (preload && preloadInit && cur >= 0 && cur / kSlots == slotBank && host.slotActive() == cur % kSlots && sc == 0) slotChain[cur % kSlots] = sigLoaded;
+    }
 }
 
 juce::String OctopusEngine::signature() const
@@ -758,6 +773,7 @@ void OctopusEngine::setMix (int g, int lane, int what, double v)
 {
     if (! ready || ! juce::isPositiveAndBelow (g, (int) grp.size())) return;
     mixPut (grp[(size_t) g].merge, lane, what, v);
+    noteParam (grp[(size_t) g].merge, Routing::laneParam (lane, what));         // v1.19.0
     ++gen;
 }
 
@@ -836,7 +852,9 @@ void OctopusEngine::setMode (Mode m)
 {
     if (m == md) return;
     md = m;
-    say (m == presetMode ? "PRESET mode : footswitches recall presets" : "STOMP mode : footswitches switch blocks");
+    if (m == sceneMode) ensureBase();
+    say (m == presetMode ? "PRESET mode : footswitches recall presets" : m == stompMode ? "STOMP mode : footswitches switch blocks"
+                         : "SCENE mode : footswitches recall the scenes of this preset");
     changed();
 }
 
@@ -915,6 +933,7 @@ void OctopusEngine::triggerCombo (int k)
 // le premier appui est annulé et c'est l'action du double appui qui est faite (E, F, accordeur...)
 void OctopusEngine::pressFs (int f)
 {
+    if (matching()) { cancelMatch(); return; }              // v1.19.0 : un appui arrête l'égalisation
     if (! juce::isPositiveAndBelow (f, 4)) return;          // footswitchs physiques A-D (E / F : leurs doubles appuis)
     const double now = eventMs > 0.0 ? eventMs : juce::Time::getMillisecondCounterHiRes();
     // accordeur ouvert : un footswitch (ou un double appui) le ferme, sans changer de preset ni de bloc
@@ -939,7 +958,7 @@ void OctopusEngine::pressFs (int f)
     }
     // mémorise ce qu'il faudrait défaire si ce premier appui devient un double appui
     provPrevCur = cur;
-    provRestorable = cur >= 0 && ! modified() && presets[(size_t) cur].saved;
+    provRestorable = cur >= 0 && ! chainModified() && presets[(size_t) cur].saved;
     provStates.clear();
     if (md == stompMode)
         for (auto& g : stompGuids[f])
@@ -1006,10 +1025,20 @@ void OctopusEngine::toggleTuner()
 void OctopusEngine::press (int f)
 {
     if (! juce::isPositiveAndBelow (f, kFs)) return;
+    if (md == sceneMode)                                         // v1.19.0
+    {
+        if (cur < 0 || ! presets[(size_t) cur].saved) { say ("SCENE : load or save a preset first", 4000.0); return; }
+        const auto L = juce::String::charToString ((juce::juce_wchar) ('A' + f));
+        if (! sceneSaved (f)) { say ("Scene " + L + " is empty : right-click " + L + " to save the current sound in it", 5000.0); return; }
+        if (f == sc && ! modified()) { say ("Scene " + L + "  " + sceneName (f) + " already loaded"); return; }
+        applyScene (f);
+        return;
+    }
     if (md == presetMode)
     {
         const int idx = viewBank * kSlots + f;
-        if (idx == cur && ! modified()) { say (label (idx) + " already loaded"); return; }
+        if (idx == cur && sc > 0 && ! chainModified()) { applyScene (0); return; }      // retour au son du preset
+        if (idx == cur && ! chainModified()) { say (label (idx) + (knobsModified (idx) ? " already loaded  (EDITED : LOAD in BANKS for the saved sound)" : " already loaded")); return; }
         load (idx);
         return;
     }
@@ -1021,9 +1050,10 @@ void OctopusEngine::switchGroup (int f)
 {
     if (! juce::isPositiveAndBelow (f, kKeys)) return;
     juce::Array<int> idx, swaps;
-    bool anyOn = false;
+    bool anyOn = false, tapped = false;
     for (auto& g : stompGuids[f])
     {
+        if (isTap (g)) { tapped = true; continue; }
         if (g.startsWith ("ab:"))
         {
             for (int k = 0; k < (int) grp.size(); ++k) if (grp[(size_t) k].guid == g.substring (3)) swaps.add (k);
@@ -1032,6 +1062,7 @@ void OctopusEngine::switchGroup (int f)
         for (int i = 0; i < fx.size(); ++i)
             if (fx.getReference (i).guid == g) { idx.add (i); anyOn = anyOn || fx.getReference (i).enabled; }
     }
+    if (tapped) { tapTempo(); if (swaps.isEmpty() && idx.isEmpty()) return; }
     if (! swaps.isEmpty())
     {
         for (auto k : swaps) nextLane (k);
@@ -1047,6 +1078,8 @@ void OctopusEngine::switchGroup (int f)
 juce::String OctopusEngine::fsTitle (int f) const
 {
     if (md == presetMode) return label (viewBank * kSlots + f);
+    if (md == sceneMode) return "SCENE " + juce::String::charToString ((juce::juce_wchar) ('A' + f));
+    if (stompGuids[f].size() == 1 && isTap (stompGuids[f][0])) return "TAP TEMPO";
     if (stompGuids[f].isEmpty()) return "STOMP " + juce::String::charToString ((juce::juce_wchar) ('A' + f));
     const int k = fsKind (f);
     return juce::String (FxCat::label (k)).toUpperCase();
@@ -1055,9 +1088,11 @@ juce::String OctopusEngine::fsTitle (int f) const
 juce::String OctopusEngine::fsText (int f) const
 {
     if (md == presetMode) return displayName (viewBank * kSlots + f);
+    if (md == sceneMode) return sceneName (f);
     juce::StringArray names;
     for (auto& g : stompGuids[f])
     {
+        if (isTap (g)) { const double t = host.tempo(); names.add (t > 0.0 ? juce::String (t, std::abs (t - std::round (t)) < 0.05 ? 0 : 1) + " BPM" : juce::String ("Tap")); continue; }
         const int b = blockOf (g);
         if (b < 0) continue;
         if (g.startsWith ("ab:"))                    // A <-> B : la voie qui sonne
@@ -1077,8 +1112,10 @@ juce::String OctopusEngine::fsText (int f) const
 bool OctopusEngine::fsLit (int f) const
 {
     if (md == presetMode) return cur == viewBank * kSlots + f;
+    if (md == sceneMode) return sc == f && sceneSaved (f);
     for (auto& g : stompGuids[f])
     {
+        if (isTap (g)) { if (tapFlash()) return true; continue; }
         const int b = blockOf (g);
         if (b >= 0 && g.startsWith ("ab:")) { const int k = groupAt (blk[b]); if (k >= 0 && soloLane (k) > 0) return true; continue; }   // allumé sur B (ou C)
         if (b >= 0 && fx.getReference (blk[b]).enabled) return true;
@@ -1111,7 +1148,7 @@ void OctopusEngine::toggleAssign (int f, const juce::String& guid)
 juce::Array<int> OctopusEngine::stompPositions (int f) const
 {
     juce::Array<int> r;
-    for (auto& g : stompGuids[f]) { const int b = blockOf (g); if (b >= 0) r.add (g.startsWith ("ab:") ? b + 10000 : b); }
+    for (auto& g : stompGuids[f]) { if (isTap (g)) { r.add (kTapCode); continue; } const int b = blockOf (g); if (b >= 0) r.add (g.startsWith ("ab:") ? b + 10000 : b); }
     return r;
 }
 
@@ -1140,7 +1177,7 @@ void OctopusEngine::setBank (int b)
     b = (b % kBanks + kBanks) % kBanks;
     if (b == viewBank) return;
     viewBank = b;
-    say ("BANK " + juce::String (b + 1));
+    say ("BANK " + juce::String (b + 1) + (bankName (b).isNotEmpty() ? "  " + bankName (b) : juce::String()));
     changed();
 }
 
@@ -1149,10 +1186,27 @@ void OctopusEngine::bankStep (int d) { setBank (viewBank + d); }
 bool OctopusEngine::save (int idx)
 {
     idx = juce::jlimit (0, kPresets - 1, idx);
+    if (idx == cur && sc > 0 && presets[(size_t) idx].saved) return saveScene (sc);      // v1.19.0 : dans une scène, SAVE enregistre la scène
+    return store (idx, 0);
+}
+
+// keepScene > 0 : le son du moment va dans cette scène, le preset garde le sien (la chaîne a changé : tout est enregistré)
+bool OctopusEngine::store (int idx, int keepScene)
+{
+    if (matching()) { cancelMatch(); return false; }
     juce::StringArray entries; int selfPos = 0; juce::String err;
     refreshNow();
-    if (! host.capture (entries, selfPos, err)) { say ("Save failed : " + err, 4000.0); return false; }
+    const int from = cur, fromScene = sc;
+    Live live;
+    if (keepScene > 0) { live = captureLive(); setScene (0, true, true); }
+    if (! host.capture (entries, selfPos, err)) { if (keepScene > 0) setScene (fromScene, true); say ("Save failed : " + err, 4000.0); return false; }
+    remember ("SAVE " + label (idx), { idx });
     auto& p = presets[(size_t) idx];
+    // scènes : gardées (enregistré à sa place, ou copie du preset en cours), sauf si on enregistre ailleurs le son d'une scène
+    const auto oldGuids = boundGuids;
+    if (idx != from) { if (from >= 0 && fromScene == 0) p.scenes = presets[(size_t) from].scenes; else p.scenes = {}; }
+    if (from >= 0 && keepScene == 0) p.level = juce::jlimit (-kMaxLevel, kMaxLevel, presets[(size_t) from].level + (fromScene > 0 ? presets[(size_t) from].scenes[(size_t) fromScene].level : 0.0));  // v1.19.0 : même niveau que ce qu'on entend
+    p.exp = expPositions();
     p.entries.clear();
     for (auto& e : entries) p.entries.add (ChainChunk::forPreset (e));
     p.selfPos = selfPos;
@@ -1161,6 +1215,25 @@ bool OctopusEngine::save (int idx)
     p.params.clear();
     for (int i = 0; i < p.entries.size(); ++i) p.params.add (readParams (i < selfPos ? i : i + 1, p.states[i]));   // v1.18.114
     refreshed.insert (idx);
+    p.loose.clear();
+    for (int i = 0; i < p.entries.size(); ++i) p.loose.add (p.params[i].isEmpty() ? readLoose (i < selfPos ? i : i + 1) : juce::String());
+    {   // v1.19.0 : les scènes suivent leurs effets (ajoutés, retirés, déplacés)
+        juce::StringArray now;
+        for (auto i : blk) now.add (fx.getReference (i).guid);
+        for (auto& s : p.scenes)
+        {
+            if (! s.saved) continue;
+            Live l;
+            for (int b = 0; b < now.size(); ++b)
+            {
+                const int o = oldGuids.indexOf (now[b]);
+                l.on[now[b]] = juce::isPositiveAndBelow (o, s.on.size()) ? s.on[o] == "1" : fx.getReference (blk[b]).enabled;
+            }
+            for (auto& v : s.vals) if (juce::isPositiveAndBelow (v.block, oldGuids.size())) l.vals.push_back ({ oldGuids[v.block], v.param, v.v });
+            s = sceneFrom (l, now, s);
+        }
+        if (keepScene > 0) { p.scenes[(size_t) keepScene] = sceneFrom (live, now, p.scenes[(size_t) keepScene]); p.scenes[(size_t) keepScene].saved = true; }
+    }
     p.onStates.clear();
     for (auto i : blk) p.onStates.add (fx.getReference (i).enabled ? "1" : "0");
     if (p.onStates.size() != p.entries.size()) p.onStates.clear();
@@ -1168,24 +1241,28 @@ bool OctopusEngine::save (int idx)
     p.saved = true;
     if (p.semi >= 0 && semiNow) p.semi = semiNow();                     // preset lié à Semitones : garde la transposition du moment
     if (p.name.isEmpty()) p.name = "Preset " + label (idx);
-    cur = idx;
+    cur = idx; sc = 0;
     viewBank = idx / kSlots;
+    bindGuids();
+    applyLevel (idx);
     swSeen.clear();                     // v1.18.109 : états posés par le preset, pas par un clic dans une pédale
     sigLoaded = signature();
     say ("Saved " + label (idx) + "  " + p.name);
+    edits.erase (idx);                  // v1.19.0
     presetsChanged();
     // v1.18.118 : presets pré-chargés. Enregistré à sa place : sa piste est à jour. Enregistré ailleurs : ce preset
     // reçoit sa propre piste (et devient celui qu'on entend), la piste qu'on modifiait revient à son preset.
     if (preload && preloadInit)
     {
         const int act = host.slotActive();
-        if (idx / kSlots == slotBank && idx % kSlots == act) slotSig[act] = presetSig (idx);
+        if (idx / kSlots == slotBank && idx % kSlots == act) { slotSig[act] = presetSig (idx); slotChain[act] = sigLoaded; slotScene[act] = 0; }
         else
         {
             if (act >= 0) slotSig[act].clear();
             loadPreloaded (idx);
         }
     }
+    if (keepScene > 0) { setScene (keepScene, true); say ("Saved " + label (idx) + "  scene " + juce::String::charToString ((juce::juce_wchar) ('A' + keepScene)) + "  " + sceneName (keepScene)); }
     return true;
 }
 
@@ -1211,18 +1288,23 @@ static bool fxMatches (const FxInfo& f, const juce::String& entry)
 //   - même suite d'effets (mêmes plugins, même ordre) : seuls les blocs dont les réglages diffèrent sont rechargés,
 //     les autres reçoivent juste leur état ON / OFF -> passage quasi instantané entre presets d'une même chaîne ;
 //   - sinon la chaîne est entièrement remplacée (Octopus reste en place).
-bool OctopusEngine::load (int idx)
+bool OctopusEngine::load (int idx, bool revert)
 {
     idx = juce::jlimit (0, kPresets - 1, idx);
     const auto& p = presets[(size_t) idx];
     if (! ready) { say (status); return false; }
-    if (preload && preloadInit) return loadPreloaded (idx);                  // v1.18.118 : preset déjà chargé sur sa piste
+    if (matching() && ! match.busy) { match.home = -1; cancelMatch(); }       // v1.19.0 : preset choisi pendant l'égalisation
+    if (preload && preloadInit) return loadPreloaded (idx, revert);                  // v1.18.118 : preset déjà chargé sur sa piste
                                                                              // (v1.18.121 : pas avant sa mise en place)
     // v1.18.100 : pas de point d'annulation pour un rappel de preset. Pour l'annulation, REAPER photographiait l'état de
     // tous les plugins (et de tout le projet quand des effets sont rechargés) : c'était la plus grosse part du temps.
     struct UndoMute { ChainHost& h; UndoMute (ChainHost& x) : h (x) { h.muteUndo (true); } ~UndoMute() { h.muteUndo (false); } } undoMute (host);
     struct Loading { bool& b; Loading (bool& x) : b (x) { b = true; } ~Loading() { b = false; } } loadingFlag (inLoad);   // v1.18.109
     struct QuietEnd { OctopusEngine& e; ~QuietEnd() { e.endQuiet(); } } quietEnd { *this };                            // v1.18.113
+    const juce::String lost = cur >= 0 && cur != idx && modified() ? label (cur) : juce::String();                      // v1.19.0
+    // v1.19.0 : fin de tout rappel : niveau du preset, réglages modifiés oubliés, pédale d'expression en place
+    struct Done { OctopusEngine& e; int from, to; ~Done() { if (e.cur != to) return; e.edits.erase (from); e.edits.erase (to); e.sc = 0; e.bindGuids(); e.host.setLevel (-1, e.levelNow (to)); e.baseAtMs = juce::Time::getMillisecondCounterHiRes() + 2000.0; e.mapExps (e.preset (to)); e.touchInit = false; e.quietTouchUntil = juce::Time::getMillisecondCounterHiRes() + 400.0; } } done { *this, cur, idx };
+    if (sc > 0) setScene (0, true);                              // v1.19.0 : la chaîne est de nouveau celle du preset quitté
     if (! p.saved)
     {
         // preset vide : écran vide comme au démarrage (tous les effets retirés, sauf Octopus), prêt à être construit puis enregistré
@@ -1236,7 +1318,7 @@ bool OctopusEngine::load (int idx)
         viewBank = idx / kSlots;
         sigLoaded = signature();
         sigPending = true;
-        say (label (idx) + "  empty preset : add effects, then SAVE");
+        say (label (idx) + "  empty preset : add effects, then SAVE" + (lost.isNotEmpty() ? "  (" + lost + " : changes not saved)" : juce::String()));
         changed();
         return true;
     }
@@ -1319,6 +1401,7 @@ bool OctopusEngine::load (int idx)
         for (int i = 0; i < presN; ++i)
             for (int j = 0; j < nowN; ++j)
                 if (keptBy[(size_t) j] < 0 && typeOf (now[j]) == typeOf (p.entries[i])
+                    && ! (trusted && fxEdited (nowChain (j)))                    // v1.19.0 : potard bougé depuis : à régler
                     && setOf (now[j]) == setOf (p.entries[i])) { pair (i, j); break; }
         // blocs au bypass de la pédale : l'interrupteur fait partie de l'état ; on le règle sur celui du preset, puis on compare
         if (trusted)                                             // sans relire la piste : même réglage à l'interrupteur près
@@ -1327,6 +1410,7 @@ bool OctopusEngine::load (int idx)
             for (int i = 0; i < presN; ++i)
                 for (int j = 0; keepOf[(size_t) i] < 0 && ! hasState (p, i) && j < nowN; ++j)    // avec l'état connu : réglage exact plus bas
                     if (keptBy[(size_t) j] < 0 && typeOf (now[j]) == typeOf (p.entries[i])
+                        && ! fxEdited (nowChain (j))
                         && onOf (a, j) != onOf (p, i)
                         && roleAt (nowChain (j)) == Routing::none && usesPedalBypass (nowChain (j))
                         && onlySwitchDiffers (setOf (now[j]), setOf (p.entries[i]))) pair (i, j);
@@ -1490,6 +1574,7 @@ bool OctopusEngine::load (int idx)
         for (int k = 0; k < pfCount; ++k) { if (k != pfRefresh && k != pfFade) sum += prof[k]; if (prof[k] >= 2.0) dt.add (juce::String (pfName[k]) + " " + juce::String ((int) std::lround (prof[k]))); }
         if (ms - sum - prof[pfRefresh] >= 2.0) dt.add ("octo " + juce::String ((int) std::lround (ms - sum - prof[pfRefresh])));
         say (label (idx) + "  " + juce::String (ms) + " ms"                    // v1.18.117 : l'essentiel d'abord (la ligne est coupée)
+             + (lost.isNotEmpty() ? "  (" + lost + " : changes not saved)" : juce::String())
              + (rl.isEmpty() ? juce::String() : "  reloaded : " + rl.joinIntoString (", "))
              + (rt.isEmpty() ? juce::String() : "  state : " + rt.joinIntoString (", "))
              + (dt.isEmpty() ? juce::String() : "  [" + dt.joinIntoString (" · ") + "]"), 8000.0);
@@ -1530,9 +1615,12 @@ bool OctopusEngine::fastSwitch (int idx, juce::Array<int>& reload)
     for (int i = 0; i < n; ++i)
     {
         const auto sa = setOf (a.entries[i]), sp = setOf (p.entries[i]);
-        if (sa == sp) keep.add (i);
+        // v1.19.0 : potard bougé depuis le rappel : cet effet n'a plus les réglages du preset en cours (avant, le potard
+        // bougé dans 1A restait bougé dans 1B quand les deux presets avaient le même réglage enregistré)
+        const bool moved = fxEdited (ci (i));
+        if (sa == sp && ! moved) keep.add (i);
         // (v1.18.143 : potards du preset connus -> réglage exact plus bas ; un potard un peu différent passait inaperçu)
-        else if (roleAt (ci (i)) == Routing::none && usesPedalBypass (ci (i)) && onOf (a, i) != onOf (p, i)
+        else if (! moved && roleAt (ci (i)) == Routing::none && usesPedalBypass (ci (i)) && onOf (a, i) != onOf (p, i)
                  && ! (hasState (p, i) && juce::isPositiveAndBelow (i, p.params.size()) && p.params[i].isNotEmpty())
                  && onlySwitchDiffers (sa, sp)) keep.add (i);
         // v1.18.107 : Split / Path / Merge (JS d'Octopus) qui ne diffèrent que par leurs curseurs (mute, niveau, pan...) :
@@ -1578,6 +1666,8 @@ bool OctopusEngine::fastSwitch (int idx, juce::Array<int>& reload)
 void OctopusEngine::rename (int idx, const juce::String& n)
 {
     auto& p = presets[(size_t) juce::jlimit (0, kPresets - 1, idx)];
+    if (p.name == n.trim().substring (0, 40)) return;
+    remember ("RENAME " + label (idx), { idx });
     p.name = n.trim().substring (0, 40);
     presetsChanged();
 }
@@ -1585,8 +1675,10 @@ void OctopusEngine::rename (int idx, const juce::String& n)
 void OctopusEngine::clear (int idx)
 {
     idx = juce::jlimit (0, kPresets - 1, idx);
+    remember ("CLEAR " + label (idx), { idx });
     presets[(size_t) idx] = Preset();
-    if (cur == idx) { cur = -1; sigLoaded = {}; }
+    edits.erase (idx);
+    if (cur == idx) { cur = -1; sigLoaded = {}; sc = 0; }
     say ("Cleared " + label (idx));
     presetsChanged();                    // v1.18.145 : effacé aussi dans la bibliothèque commune (il revenait à la session suivante)
 }
@@ -1595,7 +1687,9 @@ void OctopusEngine::paste (int idx)
 {
     if (! hasClip) return;
     idx = juce::jlimit (0, kPresets - 1, idx);
+    remember ("PASTE " + label (idx), { idx });
     presets[(size_t) idx] = clip;
+    edits.erase (idx);
     say ("Pasted into " + label (idx));
     presetsChanged();
 }
@@ -1604,7 +1698,14 @@ void OctopusEngine::swapPresets (int a, int b)
 {
     a = juce::jlimit (0, kPresets - 1, a); b = juce::jlimit (0, kPresets - 1, b);
     if (a == b) return;
+    remember ("MOVE " + label (a), { a, b });
     std::swap (presets[(size_t) a], presets[(size_t) b]);
+    { auto ea = edits[a], eb = edits[b]; edits[a] = eb; edits[b] = ea; }
+    if (preload && preloadInit && a / kSlots == slotBank && b / kSlots == slotBank && host.slotSwap (a % kSlots, b % kSlots))      // pistes échangées : rien à recharger
+    {
+        swapSlots (a % kSlots, b % kSlots);
+    }
+    say (presets[(size_t) a].saved ? label (a) + " and " + label (b) + " exchanged" : label (a) + " moved to " + label (b));
     if (cur == a) cur = b; else if (cur == b) cur = a;
     presetsChanged();
 }
@@ -1626,6 +1727,8 @@ void OctopusEngine::trigger (int t)
     else if (t == fsE) triggerCombo (0);
     else if (t == fsF) triggerCombo (2);
     else if (t == tunerToggle) toggleTuner();
+    else if (t == tapTarget) tapTempo();
+    else if (t == sceneTarget) setMode (md == sceneMode ? presetMode : sceneMode);
     else if (t == bankDown) bankStep (-1);
     else if (t == bankUp) bankStep (1);
     else if (t == modeToggle) setMode (md == presetMode ? stompMode : presetMode);
@@ -1680,8 +1783,43 @@ void OctopusEngine::midiCc (int channel, int number, int value)
         say ("CC " + juce::String (number) + " = " + juce::String (value) + dot + "ch " + juce::String (channel) + dot
              + (who.isNotEmpty() ? who + " (Octopus)" : juce::String ("to the effects")), 4000.0);
     }
+    bool mine = false;
     for (int t = 0; t < numTargets; ++t)
-        if (same (t)) input (t, value >= 64, ccPrev, false);
+        if (same (t)) { mine = true; input (t, value >= 64, ccPrev, false); }
+    if (mine || ! juce::isPositiveAndBelow (number, 120)) return;
+    // v1.19.0 : pédale d'expression (tout autre CC continue aussi vers les effets)
+    lastFxCcMs = juce::Time::getMillisecondCounterHiRes();
+    value = juce::jlimit (0, 127, value);
+    expPos[number] = value;
+    if (expLearn.guid.isNotEmpty())
+    {
+        auto& s = expLearn.seen[number];
+        s.insert (value);
+        if (s.size() < 4 || *s.rbegin() - *s.begin() < 20) return;             // un footswitch n'envoie que deux valeurs : ce n'est pas lui
+        const auto L = expLearn;
+        expLearn = {};
+        expCal[number] = { *s.begin(), *s.rbegin() }; calDirty = true;       // course de la pédale apprise de nouveau
+        expLinks.erase (std::remove_if (expLinks.begin(), expLinks.end(), [&] (const ExpLink& l) { return l.guid == L.guid && l.param == L.param; }), expLinks.end());
+        ExpLink l; l.guid = L.guid; l.name = L.name; l.param = L.param; l.cc = number; l.ch = 0;
+        expLinks.push_back (l);
+        say (L.name + " = expression pedal (CC " + juce::String (number) + ")", 5000.0);
+        expsChanged();
+        return;
+    }
+    if (expLinks.empty()) return;
+    auto& cal = expCal.emplace (number, std::make_pair (127, 0)).first->second;
+    if (value < cal.first) { cal.first = value; calDirty = true; }
+    if (value > cal.second) { cal.second = value; calDirty = true; }
+    const double x = expX (number, value);
+    for (auto& l : expLinks) if (l.cc == number && (l.ch == 0 || l.ch == channel)) applyExp (l, x);
+}
+
+// PC 1-64 = 1A-1D ... 16A-16D (comme un pédalier de 4 commutateurs), v1.19.0 : PC 65-96 = 1E, 1F, 2E ... 16F
+int OctopusEngine::presetOfProgram (int program)
+{
+    if (juce::isPositiveAndBelow (program, kBanks * 4)) return (program / 4) * kSlots + program % 4;
+    program -= kBanks * 4;
+    return juce::isPositiveAndBelow (program, kBanks * 2) ? (program / 2) * kSlots + 4 + program % 2 : -1;
 }
 
 void OctopusEngine::midiProgram (int channel, int program)
@@ -1689,12 +1827,14 @@ void OctopusEngine::midiProgram (int channel, int program)
     if (showMidi)
     {
         const juce::String dot (juce::CharPointer_UTF8 (" \xc2\xb7 "));
-        const bool used = programChange && juce::isPositiveAndBelow (program, kBanks * 4);
+        const bool used = programChange && presetOfProgram (program) >= 0;
         say ("PC " + juce::String (program + 1) + dot + "ch " + juce::String (channel) + dot
-             + (used ? "preset " + label ((program / 4) * kSlots + program % 4) : juce::String ("to the effects")), 4000.0);
+             + (used ? "preset " + label (presetOfProgram (program)) : juce::String ("to the effects")), 4000.0);
     }
-    if (! programChange || ! juce::isPositiveAndBelow (program, kBanks * 4)) return;
-    load ((program / 4) * kSlots + program % 4);             // PC 1-64 = 1A-1D ... 16A-16D, comme un pédalier de 4 commutateurs
+    const int idx = presetOfProgram (program);
+    if (! programChange || idx < 0) return;
+    if (matching()) { cancelMatch(); return; }
+    load (idx);
 }
 
 void OctopusEngine::paramInput (int t, float v)
@@ -1717,6 +1857,7 @@ juce::ValueTree OctopusEngine::presetToTree (const Preset& p, int idx, bool with
     if (! p.onStates.isEmpty()) t.setProperty ("on", p.onStates.joinIntoString (""), nullptr);          // emplacement vide qui a seulement une couleur
     if (p.colour != 0) t.setProperty ("colour", juce::String::toHexString ((int) p.colour), nullptr);
     if (p.semi >= 0) t.setProperty ("semi", p.semi, nullptr);
+    if (std::abs (p.level) >= 0.05) t.setProperty ("level", p.level, nullptr);                          // v1.19.0
     for (int f = 0; f < kKeys; ++f)
     {
         juce::StringArray s;
@@ -1729,9 +1870,53 @@ juce::ValueTree OctopusEngine::presetToTree (const Preset& p, int idx, bool with
         fxT.setProperty ("chunk", p.entries[i], nullptr);
         if (withStates && hasState (p, i)) fxT.setProperty ("state", p.states[i], nullptr);
         if (withStates && juce::isPositiveAndBelow (i, p.params.size()) && p.params[i].isNotEmpty()) fxT.setProperty ("params", p.params[i], nullptr);
+        if (withStates && p.loose[i].isNotEmpty()) fxT.setProperty ("loose", p.loose[i], nullptr);
         t.appendChild (fxT, nullptr);
     }
+    for (int f = 0; f < kKeys; ++f)                                                                      // v1.19.0 : scènes
+    {
+        const auto& s = p.scenes[(size_t) f];
+        if (! s.saved && s.name.isEmpty()) continue;
+        juce::ValueTree x ("SCENE");
+        x.setProperty ("idx", f, nullptr); x.setProperty ("name", s.name, nullptr);
+        if (s.saved)
+        {
+            x.setProperty ("on", s.on.joinIntoString (""), nullptr);
+            juce::StringArray v;
+            for (auto& q : s.vals) v.add (juce::String (q.block) + ":" + juce::String (q.param) + ":" + juce::String (q.v, 8));
+            x.setProperty ("vals", v.joinIntoString (";"), nullptr);
+            if (std::abs (s.level) >= 0.05) x.setProperty ("level", s.level, nullptr);
+        }
+        t.appendChild (x, nullptr);
+    }
+    if (! withStates)                                                                                   // le projet n'a pas les réglages des plugins (bibliothèque) : seulement ceux des scènes
+    {
+        std::map<std::pair<int, int>, double> all;
+        for (auto& s : p.scenes) if (s.saved) for (auto& q : s.vals) if (double b = 0.0; baseAt (p, q.block, q.param, b)) all[{ q.block, q.param }] = b;
+        juce::StringArray v;
+        for (auto& [k, b] : all) v.add (juce::String (k.first) + ":" + juce::String (k.second) + ":" + juce::String (b, 8));
+        if (! v.isEmpty()) t.setProperty ("sceneBase", v.joinIntoString (";"), nullptr);
+    }
+    for (auto& e : p.exp)                                                                               // v1.19.0 : pédale d'expression
+    {
+        juce::ValueTree x ("EXP");
+        x.setProperty ("fx", e.block, nullptr); x.setProperty ("param", e.param, nullptr); x.setProperty ("name", e.name, nullptr);
+        x.setProperty ("cc", e.cc, nullptr); x.setProperty ("ch", e.ch, nullptr);
+        x.setProperty ("lo", (double) e.lo, nullptr); x.setProperty ("hi", (double) e.hi, nullptr);
+        t.appendChild (x, nullptr);
+    }
     return t;
+}
+
+static std::vector<OctopusEngine::Preset::SceneVal> sceneVals (const juce::String& t)       // « bloc:réglage:valeur;... »
+{
+    std::vector<OctopusEngine::Preset::SceneVal> r;
+    for (auto& x : juce::StringArray::fromTokens (t, ";", ""))
+    {
+        const auto q = juce::StringArray::fromTokens (x, ":", "");
+        if (q.size() == 3) r.push_back ({ q[0].getIntValue(), q[1].getIntValue(), q[2].getDoubleValue() });
+    }
+    return r;
 }
 
 OctopusEngine::Preset OctopusEngine::presetFromTree (const juce::ValueTree& t)
@@ -1741,6 +1926,7 @@ OctopusEngine::Preset OctopusEngine::presetFromTree (const juce::ValueTree& t)
     for (auto c : t["on"].toString()) p.onStates.add (juce::String::charToString (c));
     p.name = t["name"].toString();
     p.selfPos = (int) t["self"];
+    p.sceneBase = sceneVals (t["sceneBase"].toString());
     if (t.hasProperty ("colour")) p.colour = (juce::uint32) t["colour"].toString().getHexValue64();
     p.semi = t.hasProperty ("semi") ? juce::jmax (-1, (int) t["semi"]) : -1;
     for (int f = 0; f < kKeys; ++f)
@@ -1749,7 +1935,26 @@ OctopusEngine::Preset OctopusEngine::presetFromTree (const juce::ValueTree& t)
         for (auto& x : s) if (x.isNotEmpty()) p.stomp[f].add (x.getIntValue());
     }
     for (auto c : t)
-        if (c.hasType ("FX")) { p.entries.add (c["chunk"].toString()); p.states.add (c["state"].toString()); p.params.add (c["params"].toString()); }
+        if (c.hasType ("FX")) { p.entries.add (c["chunk"].toString()); p.states.add (c["state"].toString()); p.params.add (c["params"].toString()); p.loose.add (c["loose"].toString()); }
+        else if (c.hasType ("SCENE"))
+        {
+            const int f = (int) c["idx"];
+            if (! juce::isPositiveAndBelow (f, kKeys)) continue;
+            auto& s = p.scenes[(size_t) f];
+            s.name = c["name"].toString();
+            s.saved = f > 0 && c.hasProperty ("on");
+            for (auto x : c["on"].toString()) s.on.add (juce::String::charToString (x));
+            s.vals = sceneVals (c["vals"].toString());
+            s.level = juce::jlimit (-kMaxLevel, kMaxLevel, (double) c.getProperty ("level", 0.0));
+        }
+        else if (c.hasType ("EXP"))
+        {
+            Preset::Exp e;
+            e.block = (int) c["fx"]; e.param = (int) c["param"]; e.name = c["name"].toString(); e.cc = (int) c.getProperty ("cc", -1); e.ch = (int) c["ch"];
+            e.lo = juce::jlimit (0.0f, 1.0f, (float) (double) c.getProperty ("lo", 0.0)); e.hi = juce::jlimit (0.0f, 1.0f, (float) (double) c.getProperty ("hi", 1.0));
+            if (juce::isPositiveAndBelow (e.cc, 120) && e.param >= 0 && e.block >= 0) p.exp.push_back (e);
+        }
+    p.level = juce::jlimit (-kMaxLevel, kMaxLevel, (double) t.getProperty ("level", 0.0));
     return p;
 }
 
@@ -1761,6 +1966,7 @@ int OctopusEngine::presetIndexFromTree (const juce::ValueTree& c, int version)
 
 void OctopusEngine::readFsColours (const juce::ValueTree& t)
 {
+    for (int b = 0; b < kBanks; ++b) bankNames[(size_t) b] = t["bankName" + juce::String (b)].toString();      // v1.19.0
     for (int f = 0; f < kFs; ++f)
     {
         const auto hex = t["fsColour" + juce::String (f)].toString();
@@ -1785,12 +1991,15 @@ juce::ValueTree OctopusEngine::banksTree (bool withStates) const
         if (presets[(size_t) i].saved || presets[(size_t) i].colour != 0) t.appendChild (presetToTree (presets[(size_t) i], i, withStates), nullptr);
     // v1.18.104 : couleurs A-F communes à tous les presets et toutes les banks (bibliothèque partagée, export)
     for (int f = 0; f < kFs; ++f) t.setProperty ("fsColour" + juce::String (f), juce::String::toHexString ((int) fsCol[(size_t) f]), nullptr);
+    for (int b = 0; b < kBanks; ++b) if (bankNames[(size_t) b].isNotEmpty()) t.setProperty ("bankName" + juce::String (b), bankNames[(size_t) b], nullptr);   // v1.19.0
     return t;
 }
 
 bool OctopusEngine::importBanks (const juce::ValueTree& t)
 {
     if (! isBanksTree (t)) return false;
+    { std::vector<int> all; for (int i = 0; i < kPresets; ++i) all.push_back (i); remember ("IMPORT", all); }
+    edits.clear();
     for (auto& p : presets) p = Preset();
     const int ver = (int) t.getProperty ("version", 1);
     for (auto c : t)
@@ -1820,6 +2029,13 @@ void OctopusEngine::replacePresets (const juce::ValueTree& t)
             if (juce::isPositiveAndBelow (i, kPresets)) presets[(size_t) i] = presetFromTree (c);
         }
     readFsColours (t);
+    if (ready)                                           // v1.19.0 : niveaux et pédale changés depuis un autre Octopus
+    {
+        if (preload && preloadInit && slotBank >= 0) for (int k = 0; k < kSlots; ++k) applyLevel (slotBank * kSlots + k);
+        else if (cur >= 0) applyLevel (cur);
+        if (cur >= 0) mapExps (presets[(size_t) cur]);
+        if (sc > 0 && ! sceneSaved (sc)) { if (cur >= 0 && presets[(size_t) cur].saved) setScene (0, true); else sc = 0; }      // scène effacée depuis un autre Octopus
+    }
     changed();
 }
 
@@ -1831,6 +2047,8 @@ juce::ValueTree OctopusEngine::toTree() const
     juce::ValueTree root ("OCTOPUS");
     root.setProperty ("version", 2, nullptr);
     root.setProperty ("mode", (int) md, nullptr);
+    if (sc > 0) root.setProperty ("scene", sc, nullptr);                                                // v1.19.0
+    { juce::String t; for (int v : slotScene) t << v; if (t.containsAnyOf ("12345")) root.setProperty ("slotScenes", t, nullptr); }
     root.setProperty ("bank", viewBank, nullptr);
     // v1.18.122 : le choix STUDIO est toujours écrit ; sans lui (état d'une autre version, état par défaut de REAPER...),
     // Octopus démarre en presets pré-chargés
@@ -1846,6 +2064,12 @@ juce::ValueTree OctopusEngine::toTree() const
     root.setProperty ("latch", l.joinIntoString (","), nullptr);
     for (int f = 0; f < kKeys; ++f) root.setProperty ("stompGuids" + juce::String (f), stompGuids[f].joinIntoString (";"), nullptr);
     root.setProperty ("folded", folded.joinIntoString (";"), nullptr);
+    {   // v1.19.0 : pédale d'expression de la chaîne en cours, noms des banks
+        juce::StringArray x;
+        for (auto& l : expLinks) x.add (l.guid + "|" + juce::String (l.param) + "|" + juce::String (l.cc) + "|" + juce::String (l.ch) + "|" + juce::String (l.lo, 5) + "|" + juce::String (l.hi, 5) + "|" + l.name.removeCharacters ("|;"));
+        if (! x.isEmpty()) root.setProperty ("exp", x.joinIntoString (";"), nullptr);
+        for (int b = 0; b < kBanks; ++b) if (bankNames[(size_t) b].isNotEmpty()) root.setProperty ("bankName" + juce::String (b), bankNames[(size_t) b], nullptr);
+    }
     for (int f = 0; f < kFs; ++f) root.setProperty ("fsColour" + juce::String (f), juce::String::toHexString ((int) fsCol[(size_t) f]), nullptr);
     for (int k = 0; k < kCombos; ++k)
     {
@@ -1875,7 +2099,10 @@ void OctopusEngine::fromTree (const juce::ValueTree& root)
             const int i = presetIndexFromTree (c, ver);
             if (juce::isPositiveAndBelow (i, kPresets)) presets[(size_t) i] = presetFromTree (c);
         }
-    md = (int) root["mode"] == 1 ? stompMode : presetMode;
+    md = (int) root["mode"] == 1 ? stompMode : (int) root["mode"] == 2 ? sceneMode : presetMode;
+    sc = juce::jlimit (0, kKeys - 1, (int) root.getProperty ("scene", 0));
+    { const auto t = root["slotScenes"].toString(); for (int k = 0; k < kSlots; ++k) slotScene[k] = k < t.length() ? juce::jlimit (0, kKeys - 1, (int) (t[k] - '0')) : 0; }
+    boundGuids.clear(); bound = false;
     viewBank = juce::jlimit (0, kBanks - 1, (int) root["bank"]);
     preload = root.hasProperty ("studio") ? ! (bool) root["studio"] : true;   // v1.18.122 : pré-chargés sauf STUDIO choisi
     slotBank = preload ? juce::jlimit (-1, kBanks - 1, (int) root.getProperty ("slotBank", -1)) : -1;
@@ -1908,6 +2135,17 @@ void OctopusEngine::fromTree (const juce::ValueTree& root)
         stompGuids[f] = juce::StringArray::fromTokens (root["stompGuids" + juce::String (f)].toString(), ";", "");
     for (auto& s : stompGuids) s.removeEmptyStrings();
     folded = juce::StringArray::fromTokens (root["folded"].toString(), ";", ""); folded.removeEmptyStrings();
+    // v1.19.0
+    expLinks.clear();
+    for (auto& x : juce::StringArray::fromTokens (root["exp"].toString(), ";", ""))
+    {
+        const auto t = juce::StringArray::fromTokens (x, "|", "");
+        if (t.size() < 7) continue;
+        ExpLink l; l.guid = t[0]; l.param = t[1].getIntValue(); l.cc = t[2].getIntValue(); l.ch = t[3].getIntValue(); l.lo = t[4].getFloatValue(); l.hi = t[5].getFloatValue(); l.name = t[6];
+        expLinks.push_back (l);
+    }
+    for (int b = 0; b < kBanks; ++b) bankNames[(size_t) b] = root["bankName" + juce::String (b)].toString();
+    edits.clear(); touchInit = false; auditIn = 90;
     for (int f = 0; f < kFs; ++f)
     {
         const auto hex = root["fsColour" + juce::String (f)].toString();
@@ -1976,6 +2214,7 @@ bool OctopusEngine::applyState (int chainIndex, const Preset& p, int i)
 
 void OctopusEngine::fillStates (int idx)
 {
+    if (sc != 0) return;                                          // v1.19.0 : la chaîne a les réglages d'une scène, pas ceux du preset
     if (idx != cur || ! juce::isPositiveAndBelow (idx, kPresets)) return;
     refreshNow();
     if (! trustCurrent()) return;                                 // la piste n'a plus la chaîne du preset
@@ -1990,6 +2229,7 @@ void OctopusEngine::fillStates (int idx)
     {
         const int c = i < self ? i : i + 1;
         if (Routing::roleOf (fx.getReference (c)) != Routing::none || ChainChunk::typeLine (p.entries[i]).startsWith ("<JS")) continue;
+        if (fxEdited (c)) continue;                               // v1.19.0 : réglé à la main depuis
         const bool knownS = hasState (p, i), knownP = p.params[i].isNotEmpty();
         if (knownS && knownP)
         {
@@ -2245,6 +2485,7 @@ void OctopusEngine::mapStomps (const Preset& p)
         stompGuids[f].clear();
         for (auto b : p.stomp[f])
         {
+            if (b == kTapCode) { stompGuids[f].add ("tap"); continue; }
             const bool ab = b >= 10000;
             const int bb = ab ? b - 10000 : b;
             if (juce::isPositiveAndBelow (bb, blk.size())) stompGuids[f].add ((ab ? "ab:" : "") + fx.getReference (blk[bb]).guid);
@@ -2267,13 +2508,15 @@ bool OctopusEngine::buildSlot (int k, int idx, juce::String& err)
 {
     const auto& p = presets[(size_t) juce::jlimit (0, kPresets - 1, idx)];
     if (! routingChecked) routingChecked = installRouting();
+    host.setLevel (k, p.saved ? p.level : 0.0);                  // v1.19.0 : posé à la construction
+    edits.erase (idx); slotChain[k].clear(); slotScene[k] = 0;
     const bool ok = host.slotBuild (k, label (idx), p.saved ? p.entries : juce::StringArray(), p.saved ? p.selfPos : 0, err);
     slotSig[k] = presetSig (idx);                                // même en cas d'erreur (plugin absent) : pas de boucle
     slotLeft[k] = 0.0;
     return ok;
 }
 
-bool OctopusEngine::loadPreloaded (int idx)
+bool OctopusEngine::loadPreloaded (int idx, bool revert)
 {
     const double t0 = juce::Time::getMillisecondCounterHiRes();
     idx = juce::jlimit (0, kPresets - 1, idx);
@@ -2281,27 +2524,42 @@ bool OctopusEngine::loadPreloaded (int idx)
     const int bank = idx / kSlots, k = idx % kSlots;
     struct UndoMute { ChainHost& h; UndoMute (ChainHost& x) : h (x) { h.muteUndo (true); } ~UndoMute() { h.muteUndo (false); } } undoMute (host);
     struct Loading { bool& b; Loading (bool& x) : b (x) { b = true; } ~Loading() { b = false; } } loadingFlag (inLoad);
-    if (bank != slotBank) { for (auto& sg : slotSig) sg.clear(); slotBank = bank; }   // autre bank : ses presets se chargent
+    const juce::String lost = bank != slotBank ? unsaved() : juce::String();       // v1.19.0 : les autres presets sont remplacés
+    const bool again = idx == cur && bank == slotBank && host.slotActive() == k;
+    if (again && revert && ! revertEdits()) slotSig[k].clear();
+    if (again && chainModified() && (fx.size() != (p.saved ? p.entries.size() : 0) + 1 || ! trustCurrent())) slotSig[k].clear();   // chaîne changée : refaite
+    if (bank != slotBank)                                        // autre bank : ses presets se chargent
+    {
+        for (int j = 0; j < kSlots; ++j) { slotSig[j].clear(); slotChain[j].clear(); if (slotBank >= 0) edits.erase (slotBank * kSlots + j); }
+        slotBank = bank;
+    }
     juce::String err;
     const bool fresh = (host.slotsPresent() & (1 << k)) == 0 || slotSig[k] != presetSig (idx);
     if (fresh && ! buildSlot (k, idx, err) && (host.slotsPresent() & (1 << k)) == 0) { say (label (idx) + " : " + err, 5000.0); return false; }
     const int prev = host.slotActive();
+    host.setLevel (k, p.saved ? p.level : 0.0);                  // v1.19.0
     if (! host.slotActivate (k)) { say (label (idx) + " : preloaded preset not found", 4000.0); return false; }
     if (prev >= 0 && prev != k) slotLeft[prev] = juce::Time::getMillisecondCounterHiRes();   // ses queues continuent
     slotLeft[k] = 0.0;
     refreshNow();
-    cur = idx;
+    cur = idx; sc = slotScene[k];
     viewBank = bank;
+    bindGuids();
     mapStomps (p);
-    if (fresh && p.saved) finishOnStates (p);
+    if ((fresh || again) && p.saved) finishOnStates (p);
+    if (sc > 0) setScene (0, true);                              // v1.19.0 : un preset rappelé revient toujours à son propre son (scène A)
+    baseAtMs = juce::Time::getMillisecondCounterHiRes() + 2000.0;
     swSeen.clear();
-    sigLoaded = signature();
-    sigPending = true;
+    // v1.19.0 : retour sur un preset déjà chargé et modifié avant d'en partir : il reste « EDITED »
+    if (fresh || again || slotChain[k].isEmpty()) { sigLoaded = signature(); slotChain[k] = sigLoaded; sigPending = true; }
+    else { sigLoaded = slotChain[k]; sigPending = false; }
+    mapExps (p);
+    touchInit = false; quietTouchUntil = juce::Time::getMillisecondCounterHiRes() + 400.0;
     fillIdx = -1;                                                // v1.18.120 : pas de relecture des réglages (inutile ici)
     if (p.semi >= 0 && semiApply) semiApply (p.semi);
     const int ms = (int) std::lround (juce::Time::getMillisecondCounterHiRes() - t0);
     if (err.isNotEmpty()) say (label (idx) + " : " + err, 5000.0);
-    else say (label (idx) + "  " + juce::String (ms) + " ms  preloaded" + (fresh ? "  (track built)" : ""), 4000.0);
+    else say (label (idx) + "  " + juce::String (ms) + " ms  preloaded" + (fresh ? "  (track built)" : "") + (lost.isNotEmpty() ? "  (" + lost + " : changes not saved)" : juce::String()), 4000.0);
     changed();
     return true;
 }
@@ -2343,7 +2601,10 @@ void OctopusEngine::preloadTick()
         for (int k = 0; k < kSlots; ++k) slotSig[k] = (present & (1 << k)) != 0 ? presetSig (slotBank * kSlots + k) : juce::String();
         if (idx / kSlots == slotBank && (present & (1 << (idx % kSlots))) != 0 && host.slotActivate (idx % kSlots))
         {
-            refreshNow(); cur = idx; mapStomps (presets[(size_t) idx]); sigLoaded = signature(); changed();
+            refreshNow(); cur = idx; mapStomps (presets[(size_t) idx]); if (! sceneSaved (sc)) sc = 0;
+            slotScene[idx % kSlots] = sc; bindGuids(); mapExps (presets[(size_t) idx]); sigLoaded = signature();
+            host.setLevel (idx % kSlots, levelNow (idx)); host.dropHomeLevel();
+            changed();
         }
         else loadPreloaded (idx);
         return;
@@ -2401,14 +2662,19 @@ bool OctopusEngine::setPreload (bool on)
         for (auto& sg : slotSig) sg.clear();
         slotBank = idx / kSlots;
         // le preset en cours part de la chaîne telle qu'elle est (réglages non enregistrés compris)
+        host.setLevel (k, hadCur ? levelNow (idx) : 0.0);        // v1.19.0
+        for (auto& x : slotScene) x = 0;
+        slotScene[k] = sc;
         if (! host.slotBuild (k, label (idx), live, liveSelf, err)) { host.slotsDrop(); slotBank = -1; say ("Pre-loaded presets : " + err, 5000.0); return false; }
         slotSig[k] = presetSig (idx);
         for (int i = host.count(); --i >= 0;) if (! host.info (i).isSelf) host.remove (i);     // la piste d'Octopus se vide
+        host.dropHomeLevel();                                    // v1.19.0
+        for (auto& c : slotChain) c.clear();
         preload = true; preloadInit = true;
         if (! host.slotActivate (k)) { say ("Pre-loaded presets : preset track not found", 5000.0); return false; }
         refreshNow();
         viewBank = slotBank;
-        if (hadCur) { cur = idx; mapStomps (presets[(size_t) idx]); }
+        if (hadCur) { cur = idx; bindGuids(); mapStomps (presets[(size_t) idx]); mapExps (presets[(size_t) idx]); }
         else slotSig[k].clear();                                 // la chaîne jouée n'est aucun preset : rechargée si on l'appelle
         sigLoaded = signature();
         say ("Pre-loaded presets ON : bank " + juce::String (slotBank + 1) + " loading", 4000.0);
@@ -2429,8 +2695,794 @@ bool OctopusEngine::setPreload (bool on)
         host.insertEntries (ins, err);
     }
     refreshNow();
+    if (cur >= 0) { bindGuids(); host.setLevel (-1, levelNow (cur)); mapStomps (presets[(size_t) cur]); mapExps (presets[(size_t) cur]); }      // v1.19.0
     sigLoaded = signature();
     say (err.isEmpty() ? juce::String ("Pre-loaded presets OFF") : "Pre-loaded presets OFF : " + err, 4000.0);
     changed();
     return true;
+}
+
+
+// ------------------------------------------------------------------ v1.19.0 : annuler / refaire dans BANKS
+void OctopusEngine::remember (const juce::String& what, const std::vector<int>& idx)
+{
+    History h;
+    h.what = what; h.banks = bankNames; h.cur = cur; h.sig = sigLoaded;
+    if (const auto it = edits.find (cur); it != edits.end()) h.edits = it->second;
+    for (int i : idx) h.presets.push_back ({ i, presets[(size_t) i] });
+    undoList.push_back (std::move (h));
+    if (undoList.size() > 30) undoList.erase (undoList.begin());
+    redoList.clear();
+}
+
+bool OctopusEngine::history (std::vector<History>& from, std::vector<History>& to, const juce::String& word)
+{
+    if (from.empty()) return false;
+    if (matching()) { cancelMatch(); return false; }
+    const History h = from.back();
+    from.pop_back();
+    History back;
+    back.what = h.what; back.banks = bankNames; back.cur = cur; back.sig = sigLoaded;
+    if (const auto it = edits.find (cur); it != edits.end()) back.edits = it->second;
+    const int was = cur;
+    const auto sigWas = was >= 0 ? presetSig (was) : juce::String();
+    std::vector<int> touched;
+    for (auto& [i, p] : h.presets) { back.presets.push_back ({ i, presets[(size_t) i] }); presets[(size_t) i] = p; touched.push_back (i); }
+    bankNames = h.banks;
+    to.push_back (std::move (back));
+    // preset en cours : la chaîne qu'on entend ne change pas ; on retrouve à quel preset elle correspond
+    int go = -1;
+    auto take = [&] (int c)
+    {
+        cur = c; sigLoaded = h.sig;
+        if (c < 0) return;
+        if (h.edits.empty()) edits.erase (c); else edits[c] = h.edits;
+        const int act = host.slotActive();
+        if (preload && c / kSlots == slotBank && c % kSlots == act) { slotSig[act] = presetSig (c); slotChain[act] = h.sig; }
+    };
+    const bool contentChanged = was >= 0 && presetSig (was) != sigWas;
+    if (was < 0) { if (h.cur >= 0 && std::find (touched.begin(), touched.end(), h.cur) != touched.end()) take (h.cur); }      // effacé, importé
+    else if (contentChanged)
+    {
+        if (h.cur == was || h.cur < 0) take (h.cur);                                                       // enregistré à sa place
+        else if (presetSig (h.cur) == sigWas)                                                              // déplacé
+        {
+            if (preload && was / kSlots == slotBank && h.cur / kSlots == slotBank && host.slotSwap (was % kSlots, h.cur % kSlots))
+            {
+                swapSlots (was % kSlots, h.cur % kSlots);
+            }
+            const auto e = edits[was]; edits.erase (was); if (! e.empty()) edits[h.cur] = e;
+            cur = h.cur;
+        }
+        else if (preload && preloadInit) go = h.cur;                                                        // enregistré ailleurs : retour au preset d'avant
+        else take (h.cur);
+    }
+    bindGuids();
+    if (go < 0 && sc > 0 && ! sceneSaved (sc)) { if (cur >= 0 && presets[(size_t) cur].saved) setScene (0, true); else sc = 0; }      // scène annulée
+    for (int i : touched) applyLevel (i);
+    presetsChanged();
+    if (go >= 0) load (go);
+    say (word + h.what, 4000.0);
+    return true;
+}
+
+void OctopusEngine::setBankName (int b, const juce::String& name)
+{
+    b = juce::jlimit (0, kBanks - 1, b);
+    const auto n = name.trim().substring (0, 24);
+    if (n == bankNames[(size_t) b]) return;
+    remember ("RENAME BANK " + juce::String (b + 1), {});
+    bankNames[(size_t) b] = n;
+    presetsChanged();
+}
+
+// ------------------------------------------------------------------ v1.19.0 : niveau de sortie des presets
+void OctopusEngine::applyLevel (int idx)
+{
+    if (! ready || ! juce::isPositiveAndBelow (idx, kPresets)) return;
+    const double dB = levelNow (idx);
+    if (preload && preloadInit) { if (idx / kSlots == slotBank) host.setLevel (idx % kSlots, dB); }
+    else if (idx == cur) host.setLevel (-1, dB);
+}
+
+void OctopusEngine::setLevel (int idx, double dB)
+{
+    if (! juce::isPositiveAndBelow (idx, kPresets) || ! presets[(size_t) idx].saved) return;
+    dB = std::round (juce::jlimit (-kMaxLevel, kMaxLevel, dB) * 10.0) / 10.0;
+    if (std::abs (dB) < 0.05) dB = 0.0;
+    auto& l = presets[(size_t) idx].level;
+    if (std::abs (l - dB) < 0.001) return;
+    l = dB;
+    applyLevel (idx);
+    presetsChanged();
+}
+
+// Égalisation : quelques secondes de guitare sont enregistrées, puis rejouées dans chaque preset de la bank ; la sonie de
+// chacun est mesurée en fin de chaîne. Le preset en cours sert de référence, les autres reçoivent l'écart.
+void OctopusEngine::startMatch()
+{
+    if (matching()) { cancelMatch(); return; }
+    if (! ready) { say (status); return; }
+    if (host.recording()) { say ("Match levels : stop recording first", 4000.0); return; }
+    std::vector<int> l;
+    const int first = viewBank * kSlots;
+    for (int k = 0; k < kSlots; ++k) if (presets[(size_t) (first + k)].saved) l.push_back (first + k);
+    if (l.size() < 2) { say ("Match levels : save at least 2 presets in this bank", 4000.0); return; }
+    if (! (preload && preloadInit) && modified()) { say ("Match levels : SAVE " + label (cur) + " first (its changes would be lost)", 5000.0); return; }
+    if (onDi == nullptr || diSeconds == nullptr) return;
+    match.list = l; match.at = 0; match.lufs.clear(); match.home = cur;
+    if (const auto it = std::find (match.list.begin(), match.list.end(), cur); it != match.list.end()) std::rotate (match.list.begin(), it, it + 1);
+    if (sc > 0) setScene (0, true);
+    match.phase = 1; match.t0 = juce::Time::getMillisecondCounterHiRes();
+    onDi (1);
+    say ("Match levels : play your guitar...", 30000.0);
+}
+
+void OctopusEngine::cancelMatch (const juce::String& why)
+{
+    if (! matching()) return;
+    match.phase = 0;
+    if (onDi) onDi (0);
+    host.meter (0);
+    if (match.home >= 0 && match.home != cur) load (match.home);
+    say (why.isNotEmpty() ? why : juce::String ("Match levels : stopped, nothing changed"), 5000.0);
+}
+
+void OctopusEngine::matchTick()
+{
+    if (! matching()) return;
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (! ready) { cancelMatch(); return; }
+    const juce::String of = juce::String ((int) match.at + 1) + " / " + juce::String ((int) match.list.size());
+    if (match.phase == 1)
+    {
+        const double s = diSeconds();
+        if (s >= kMatchSeconds - 0.01) { match.phase = 2; return; }
+        if (now - match.t0 > 30000.0) { cancelMatch ("Match levels : no guitar signal received"); return; }
+        if (tickCount % 6 == 0) say (s <= 0.0 ? juce::String ("Match levels : play your guitar...") : "Match levels : keep playing  " + juce::String (juce::jmax (1, (int) std::ceil (kMatchSeconds - s))) + " s", 2000.0);
+        return;
+    }
+    if (match.phase == 2)                                        // preset suivant
+    {
+        const int idx = match.list[match.at];
+        match.busy = true;
+        const bool there = idx == cur || load (idx);
+        match.busy = false;
+        if (! there) { ++match.at; if (match.at >= match.list.size()) cancelMatch ("Match levels : " + label (idx) + " could not be loaded"); return; }
+        host.meter (0);
+        onDi (2);
+        match.phase = 3; match.t0 = now;
+        say ("Match levels : " + of + "  " + displayName (idx), 9000.0);
+        return;
+    }
+    if (match.phase == 3)                                        // le temps que les effets se posent
+    {
+        if (now - match.t0 < 900.0) return;
+        if (++match.session > 90000) match.session = 1;
+        if (! host.meter (match.session)) { cancelMatch ("Match levels : not available on this track"); return; }
+        match.phase = 4; match.t0 = now;
+        return;
+    }
+    double lufs = -120.0, secs = 0.0;
+    if (! host.loudness (lufs, secs)) { cancelMatch ("Match levels : measure not available"); return; }
+    if (secs < 0.05 && now - match.t0 > 4000.0) { cancelMatch ("Match levels : REAPER's audio is not running"); return; }
+    if (secs < kMatchSeconds - 0.11 && now - match.t0 < 20000.0) return;       // un tour complet de l'enregistrement
+    match.lufs[match.list[match.at]] = lufs;
+    host.meter (0);
+    if (++match.at < match.list.size()) { match.phase = 2; return; }
+
+    // fini : tous à la hauteur du premier (le preset en cours), avec son niveau à lui
+    match.phase = 0;
+    onDi (0);
+    const int ref = match.list[0];
+    const double goal = match.lufs[ref] + level (ref);
+    juce::StringArray out;
+    if (match.lufs[ref] > -90.0)
+    {
+        remember ("MATCH LEVELS", match.list);
+        for (int i : match.list)
+        {
+            if (match.lufs[i] <= -90.0) { out.add (label (i) + " silent"); continue; }
+            setLevel (i, goal - match.lufs[i]);
+            const double l = level (i);
+            out.add (label (i) + " " + (l > 0.0 ? "+" : "") + juce::String (l, 1));
+        }
+    }
+    if (match.home >= 0 && match.home != cur) load (match.home);
+    say (out.isEmpty() ? "Match levels : " + label (ref) + " is silent, nothing changed" : "Levels matched : " + out.joinIntoString ("  "), 9000.0);
+    changed();
+}
+
+// ------------------------------------------------------------------ v1.19.0 : tap tempo
+void OctopusEngine::tapTempo()
+{
+    const double now = juce::Time::getMillisecondCounterHiRes(), t = eventMs > 0.0 ? eventMs : now;
+    tapLitUntil = now + 120.0; tapShown = true; ++gen;
+    if (host.recording()) { say ("Tap tempo : not while REAPER is recording", 3000.0); taps.clear(); return; }      // le tempo déplacerait la prise
+    if (! taps.empty() && (t - taps.back() > 2000.0 || t <= taps.back())) taps.clear();
+    if (taps.size() >= 2)                                        // rythme nettement différent : on repart de cet intervalle
+    {
+        const double mean = (taps.back() - taps.front()) / (double) (taps.size() - 1), last = t - taps.back();
+        if (std::abs (last - mean) > mean * 0.25) taps.erase (taps.begin(), taps.end() - 1);
+    }
+    const bool firstOne = taps.size() == 1;
+    taps.push_back (t);
+    if (taps.size() > 6) taps.erase (taps.begin());
+    if (taps.size() < 2) { say ("Tap tempo : tap again", 2000.0); return; }
+    double bpm = 60000.0 * (double) (taps.size() - 1) / (taps.back() - taps.front());
+    while (bpm > 300.0) bpm *= 0.5;
+    bpm = std::round (juce::jmax (30.0, bpm) * 10.0) / 10.0;
+    if (! host.setTempo (bpm, firstOne)) { say ("Tap tempo : not available in this version of REAPER", 4000.0); return; }
+    say ("Tempo " + juce::String (bpm, 1) + " BPM", 3000.0);
+}
+
+// ------------------------------------------------------------------ v1.19.0 : EDITED quand un potard bouge
+// REAPER dit quel réglage a été touché en dernier (dans la fenêtre d'un effet) ; les réglages changés depuis l'écran
+// d'Octopus sont signalés directement. Ce que fait bouger une pédale (expression, wah...) ne compte pas.
+bool OctopusEngine::baseOf (int c, int p, double& v) const
+{
+    if (cur < 0 || ! juce::isPositiveAndBelow (c, fx.size())) return false;
+    const int b = boundGuids.indexOf (fx.getReference (c).guid);
+    if (b < 0) return false;
+    const auto& q = presets[(size_t) cur];
+    if (sc > 0) for (auto& s : q.scenes[(size_t) sc].vals) if (s.block == b && s.param == p) { v = s.v; return true; }       // valeur de la scène en cours
+    return baseAt (q, b, p, v);
+}
+
+// valeur enregistrée d'un réglage dans le preset lui-même
+bool OctopusEngine::baseAt (const Preset& q, int i, int p, double& v)
+{
+    if (! juce::isPositiveAndBelow (i, q.entries.size())) return false;
+    FxInfo look; look.original = look.name = ChainChunk::displayName (q.entries[i]);
+    if (Routing::roleOf (look) != Routing::none)                  // Split / Merge : curseurs écrits dans le preset
+    {
+        const auto s = ChainChunk::jsSliders (q.entries[i]);
+        if (! juce::isPositiveAndBelow (p, s.size()) || s[p] == "-") return false;
+        v = s[p].getDoubleValue();
+        return true;
+    }
+    const auto& list = juce::isPositiveAndBelow (i, q.params.size()) && q.params[i].isNotEmpty() ? q.params[i] : q.loose[i];
+    if (list.isEmpty())
+    {
+        for (auto& s : q.sceneBase) if (s.block == i && s.param == p) { v = s.v; return true; }
+        return false;
+    }
+    // p-ième valeur de « a,b,c... » (sans tout découper : lu pour chaque réglage d'une scène) ; « - » : pas de valeur
+    auto t = list.getCharPointer();
+    for (int k = 0; k < p; ++k) { while (! t.isEmpty() && *t != ',') ++t; if (t.isEmpty()) return false; ++t; }
+    if (t.isEmpty() || (*t == '-' && ! juce::CharacterFunctions::isDigit (t[1]))) return false;
+    v = juce::CharacterFunctions::readDoubleValue (t);
+    return true;
+}
+
+double OctopusEngine::valueOf (int c, int p) const
+{
+    double v = 0.0;
+    return roleAt (c) != Routing::none && host.getParamReal (c, p, v) ? v : host.getParam (c, p);
+}
+
+void OctopusEngine::setValue (int c, int p, double v)
+{
+    if (roleAt (c) == Routing::none || ! host.setParamReal (c, p, v)) host.setParam (c, p, v);
+}
+
+bool OctopusEngine::ignoredParam (int c, int p)
+{
+    const auto& f = fx.getReference (c);
+    const auto key = f.guid + "/" + juce::String (p);
+    if (performed.count (key) != 0 || expOf (f.guid, p) != nullptr) return true;
+    if (roleAt (c) != Routing::none) return false;
+    bool inv = false;
+    if (pedalBypassParam (c, inv) == p || bypassCache[f.guid].vst == p) return true;                       // ON / OFF : déjà suivi par la chaîne
+    const auto n = host.paramName (c, p).toLowerCase();
+    if (n == "bypass" || n == "delta" || n.startsWith ("midi ") || n.contains ("expression") || n.contains ("(heel") || n.contains ("(toe")
+        || n.endsWith (" pedal") || n == "pedal")
+    { performed.insert (key); return true; }
+    return false;
+}
+
+void OctopusEngine::noteParam (int c, int p, bool byHand)
+{
+    if (cur < 0 || inLoad || ! presets[(size_t) cur].saved || ! juce::isPositiveAndBelow (c, fx.size()) || fx.getReference (c).isSelf || ignoredParam (c, p)) return;
+    const auto guid = fx.getReference (c).guid;
+    // réglage qui bouge juste après un CC : c'est une pédale apprise dans l'effet lui-même
+    if (! byHand && juce::Time::getMillisecondCounterHiRes() - lastFxCcMs < 250.0) { performed.insert (guid + "/" + juce::String (p)); return; }
+    double base = 0.0;
+    const bool has = baseOf (c, p, base);
+    const double now = valueOf (c, p);
+    auto& l = edits[cur];
+    const auto it = std::find_if (l.begin(), l.end(), [&] (const Edit& e) { return e.guid == guid && e.param == p; });
+    const bool differs = ! has || std::abs (now - base) > 2.0e-4;
+    const bool was = ! l.empty();
+    if (differs) { if (it == l.end()) l.push_back ({ guid, p, base, has }); }
+    else if (it != l.end()) l.erase (it);
+    if (l.empty()) edits.erase (cur);
+    if (was != knobsModified (cur)) ++gen;
+}
+
+void OctopusEngine::setParamByHand (int c, int p, double v)
+{
+    host.setParam (c, p, v);
+    noteParam (c, p);
+}
+
+void OctopusEngine::markEdited (int c)
+{
+    if (cur < 0 || ! juce::isPositiveAndBelow (c, fx.size())) return;
+    const auto guid = fx.getReference (c).guid;
+    auto& l = edits[cur];
+    if (std::none_of (l.begin(), l.end(), [&] (const Edit& e) { return e.guid == guid && e.param < 0; })) l.push_back ({ guid, -1, 0.0, false });
+    ++gen;
+}
+
+void OctopusEngine::pollTouched()
+{
+    if (! ready || inLoad || matching()) return;
+    int c = -1, p = -1;
+    if (! host.lastTouched (c, p) || ! juce::isPositiveAndBelow (c, fx.size())) { touchKey.clear(); touchInit = true; return; }       // rien de touché sur cette chaîne : le prochain réglage compte
+    const auto key = fx.getReference (c).guid + "/" + juce::String (p);
+    const double v = host.getParam (c, p);
+    const bool sameKey = key == touchKey, moved = ! sameKey || std::abs (v - touchVal) > 1.0e-9;
+    if (! moved && touchInit) return;
+    const bool first = ! touchInit;
+    touchKey = key; touchVal = v; touchInit = true;
+    if (first || juce::Time::getMillisecondCounterHiRes() < quietTouchUntil) return;      // touché avant ce preset, ou par son rappel
+    noteParam (c, p, false);
+}
+
+// à l'ouverture d'un projet : les réglages de la chaîne sont-ils ceux du preset enregistré ? (une seule lecture)
+void OctopusEngine::auditEdits()
+{
+    if (cur < 0 || ! presets[(size_t) cur].saved || ! trustCurrent() || inLoad) return;
+    bindGuids();
+    const auto& q = presets[(size_t) cur];
+    const int self = juce::jlimit (0, q.entries.size(), q.selfPos);
+    for (int i = 0; i < q.entries.size(); ++i)
+    {
+        const int c = i < self ? i : i + 1;
+        if (roleAt (c) != Routing::none || ! juce::isPositiveAndBelow (i, q.params.size()) || q.params[i].isEmpty()) continue;
+        const auto vals = juce::StringArray::fromTokens (q.params[i], ",", "");
+        const int n = juce::jmin (vals.size(), host.numParams (c));
+        for (int p = 0; p < n; ++p)
+            if (std::abs (host.getParam (c, p) - vals[p].getDoubleValue()) > 2.0e-4) noteParam (c, p, true);      // (compare aussi à la scène en cours)
+    }
+}
+
+bool OctopusEngine::fxEdited (int c) const
+{
+    if (! juce::isPositiveAndBelow (c, fx.size())) return false;
+    const auto it = edits.find (cur);
+    if (it == edits.end()) return false;
+    const auto& g = fx.getReference (c).guid;
+    return std::any_of (it->second.begin(), it->second.end(), [&] (const Edit& e) { return e.guid == g; });
+}
+
+// potards remis comme dans le preset ; false si une valeur d'origine manque (la piste du preset est alors refaite)
+bool OctopusEngine::revertEdits()
+{
+    const auto it = edits.find (cur);
+    if (it == edits.end()) return true;
+    const auto l = it->second;
+    for (auto& e : l) if (! e.hasBase) return false;
+    for (auto& e : l)
+        for (int i = 0; i < fx.size(); ++i)
+            if (fx.getReference (i).guid == e.guid) setValue (i, e.param, e.base);
+    edits.erase (cur);
+    return true;
+}
+
+juce::String OctopusEngine::unsaved() const
+{
+    juce::StringArray s;
+    if (slotBank >= 0)
+        for (int k = 0; k < kSlots; ++k)
+            if (const int i = slotBank * kSlots + k; presets[(size_t) i].saved && (knobsModified (i) || (i == cur && chainModified()))) s.add (label (i));
+    return s.joinIntoString (", ");
+}
+
+// ------------------------------------------------------------------ v1.19.0 : pédale d'expression
+const OctopusEngine::ExpLink* OctopusEngine::expOf (const juce::String& guid, int param) const
+{
+    for (auto& l : expLinks) if (l.param == param && l.guid == guid) return &l;
+    return nullptr;
+}
+
+void OctopusEngine::learnExp (int c, int param)
+{
+    if (! juce::isPositiveAndBelow (c, fx.size())) return;
+    expLearn = {};
+    expLearn.guid = fx.getReference (c).guid; expLearn.param = param; expLearn.name = host.paramName (c, param);
+    say ("Move the expression pedal from one end to the other", 20000.0);
+}
+
+void OctopusEngine::setExpRange (const juce::String& guid, int param, float lo, float hi)
+{
+    for (auto& l : expLinks)
+        if (l.param == param && l.guid == guid)
+        {
+            l.lo = juce::jlimit (0.0f, 1.0f, lo); l.hi = juce::jlimit (0.0f, 1.0f, hi);
+            expsChanged();
+            return;
+        }
+}
+
+void OctopusEngine::clearExp (const juce::String& guid, int param)
+{
+    expLinks.erase (std::remove_if (expLinks.begin(), expLinks.end(), [&] (const ExpLink& l) { return l.guid == guid && l.param == param; }), expLinks.end());
+    say ("Expression pedal removed", 3000.0);
+    expsChanged();
+}
+
+std::vector<OctopusEngine::Preset::Exp> OctopusEngine::expPositions() const
+{
+    std::vector<Preset::Exp> r;
+    for (auto& l : expLinks) if (const int b = blockOf (l.guid); b >= 0) { Preset::Exp e; e.block = b; e.param = l.param; e.cc = l.cc; e.ch = l.ch; e.name = l.name; e.lo = l.lo; e.hi = l.hi; r.push_back (e); }
+    return r;
+}
+
+// gardé tout de suite dans le preset en cours, comme les attributions STOMP
+void OctopusEngine::expsChanged()
+{
+    if (trustCurrent()) { presets[(size_t) cur].exp = expPositions(); presetsChanged(); }
+    else changed();
+}
+
+void OctopusEngine::mapExps (const Preset& p)
+{
+    expLinks.clear();
+    for (auto& e : p.exp)
+    {
+        if (! juce::isPositiveAndBelow (e.block, blk.size())) continue;
+        const int c = blk[e.block];
+        ExpLink l; l.guid = fx.getReference (c).guid; l.param = e.param; l.name = e.name; l.cc = e.cc; l.ch = e.ch; l.lo = e.lo; l.hi = e.hi;
+        // plugin mis à jour : le réglage a pu changer de numéro, son nom fait foi
+        if (e.name.isNotEmpty() && host.paramName (c, e.param) != e.name)
+            for (int k = 0, n = juce::jmin (512, host.numParams (c)); k < n; ++k) if (host.paramName (c, k) == e.name) { l.param = k; break; }
+        expLinks.push_back (l);
+    }
+    applyExpAll();
+    syncPedalDirection();
+}
+
+double OctopusEngine::expX (int number, int value) const
+{
+    int lo = 0, hi = 127;
+    if (const auto it = expCal.find (number); it != expCal.end() && it->second.second - it->second.first >= 40) { lo = it->second.first; hi = it->second.second; }
+    if (hi - lo > 60) { ++lo; --hi; }                            // petites zones mortes : 0 et 100 % toujours atteints
+    const double x = juce::jlimit (0.0, 1.0, (double) (value - lo) / (double) juce::jmax (1, hi - lo));
+    return expInv != 0 ? 1.0 - x : x;
+}
+
+void OctopusEngine::applyExp (const ExpLink& l, double x)
+{
+    if (! ready) return;
+    for (int i = 0; i < fx.size(); ++i)
+        if (fx.getReference (i).guid == l.guid) { host.setParam (i, l.param, (double) l.lo + ((double) l.hi - (double) l.lo) * x); return; }
+}
+
+// au rappel d'un preset : chaque réglage prend la position actuelle de la pédale (si elle a déjà bougé)
+void OctopusEngine::applyExpAll()
+{
+    for (auto& l : expLinks) if (const auto it = expPos.find (l.cc); it != expPos.end()) applyExp (l, expX (l.cc, it->second));
+}
+
+void OctopusEngine::readExpSettings()
+{
+    const int v = OctoSettings::expInvert();
+    expInvChosen = v >= 0;
+    if (v >= 0) expInv = v;
+    if (! calLoaded)
+    {
+        calLoaded = true;
+        for (auto& t : juce::StringArray::fromTokens (OctoSettings::text ("expRange"), ";", ""))
+            if (const int n = t.getIntValue(); t.contains (":")) expCal[n] = { t.fromFirstOccurrenceOf (":", false, false).getIntValue(), t.fromFirstOccurrenceOf (",", false, false).getIntValue() };
+    }
+}
+
+void OctopusEngine::saveCalibration()
+{
+    calDirty = false; calSavedMs = juce::Time::getMillisecondCounterHiRes();
+    juce::StringArray s;
+    for (auto& [n, r] : expCal) if (r.second - r.first >= 40) s.add (juce::String (n) + ":" + juce::String (r.first) + "," + juce::String (r.second));
+    if (const auto t = s.joinIntoString (";"); t != OctoSettings::text ("expRange")) OctoSettings::setText ("expRange", t);
+}
+
+void OctopusEngine::setExpInverted (bool on)
+{
+    expInv = on ? 1 : 0; expInvChosen = true;
+    OctoSettings::setExpInvert (on);
+    syncPedalDirection();
+    applyExpAll();
+    say (juce::String ("Expression pedal : ") + (on ? "INVERTED" : "NORMAL") + "  (all sessions, all pedals)", 5000.0);
+}
+
+// Sens de la pédale : le même partout. Les effets qui ont leur propre réglage « MIDI Pedal Invert » le reçoivent ; s'il est
+// changé à la main dans la fenêtre d'un effet, c'est ce nouveau sens qui est gardé pour tous et pour les prochaines sessions.
+void OctopusEngine::syncPedalDirection()
+{
+    if (! ready) return;
+    if (expInvAge-- <= 0) { expInvAge = 4; readExpSettings(); }
+    for (int i : blk)
+    {
+        const auto& f = fx.getReference (i);
+        if (f.offline || roleAt (i) != Routing::none) continue;
+        auto it = invParam.find (f.guid);
+        if (it == invParam.end())
+        {
+            int at = -1;
+            for (int p = 0, n = juce::jmin (200, host.numParams (i)); p < n && at < 0; ++p) if (host.paramName (i, p).containsIgnoreCase ("pedal invert")) at = p;
+            it = invParam.emplace (f.guid, at).first;
+        }
+        if (it->second < 0) continue;
+        const bool now = host.getParam (i, it->second) >= 0.5;
+        const auto s = invSeen.find (f.guid);
+        if (s != invSeen.end() && s->second != now && f.open && juce::Time::getMillisecondCounterHiRes() > quietTouchUntil) { invSeen[f.guid] = now; setExpInverted (now); return; }
+        if (expInvChosen && now != (expInv != 0)) { host.setParam (i, it->second, expInv != 0 ? 1.0 : 0.0); invSeen[f.guid] = expInv != 0; }
+        else invSeen[f.guid] = now;
+    }
+}
+
+// ------------------------------------------------------------------ v1.19.0 : scènes
+// Une scène garde ce qui la distingue du preset : quels blocs sont allumés, les réglages différents et un niveau. Elle ne
+// recharge aucun effet. Un réglage qui n'a pas été changé pour une scène suit le preset : corrigé une fois, corrigé partout.
+juce::String OctopusEngine::sceneName (int f) const
+{
+    if (! sceneSaved (f)) return "-";
+    const auto n = sceneOwnName (f);
+    return n.isNotEmpty() ? n : f == 0 ? juce::String ("Preset sound") : "Scene " + juce::String::charToString ((juce::juce_wchar) ('A' + f));
+}
+
+int OctopusEngine::sceneCount (int idx) const
+{
+    int n = 0;
+    for (auto& s : preset (idx).scenes) n += s.saved ? 1 : 0;
+    return n > 0 ? n + 1 : 0;
+}
+
+void OctopusEngine::bindGuids()
+{
+    bound = true;
+    if (cur < 0) { boundGuids.clear(); return; }
+    if (! trustCurrent()) return;                                 // chaîne modifiée : on garde les effets connus
+    boundGuids.clear();
+    for (auto i : blk) boundGuids.add (fx.getReference (i).guid);
+}
+
+int OctopusEngine::boundIndex (int b) const
+{
+    if (! juce::isPositiveAndBelow (b, boundGuids.size())) return -1;
+    for (int i = 0; i < fx.size(); ++i) if (fx.getReference (i).guid == boundGuids[b]) return i;
+    return -1;
+}
+
+void OctopusEngine::swapSlots (int a, int b)
+{
+    std::swap (slotSig[a], slotSig[b]); std::swap (slotChain[a], slotChain[b]); std::swap (slotLeft[a], slotLeft[b]); std::swap (slotScene[a], slotScene[b]);
+}
+
+juce::String OctopusEngine::readLoose (int c)
+{
+    if (! juce::isPositiveAndBelow (c, fx.size()) || roleAt (c) != Routing::none || fx.getReference (c).offline) return {};
+    juce::StringArray v;
+    for (int p = 0, n = juce::jmin (400, host.numParams (c)); p < n; ++p)
+    {
+        if (host.paramName (c, p).startsWith ("MIDI CC ")) break;      // ajoutés par le format VST3
+        // « Program » choisit un preset d'usine du plugin : le remettre changerait tous les autres réglages
+        v.add (host.paramName (c, p).trim().equalsIgnoreCase ("Program") ? juce::String ("-") : juce::String (host.getParam (c, p), 8));
+    }
+    return v.joinIntoString (",");
+}
+
+// réglages de référence manquants (presets d'une version précédente, plugins d'autres marques) : lus sur la chaîne tant
+// qu'elle est exactement celle du preset
+void OctopusEngine::ensureBase()
+{
+    if (cur < 0 || ! ready || inLoad || matching() || sc != 0 || ! presets[(size_t) cur].saved || ! trustCurrent()) return;
+    auto& p = presets[(size_t) cur];
+    while (p.loose.size() < p.entries.size()) p.loose.add ({});
+    const int self = juce::jlimit (0, p.entries.size(), p.selfPos);
+    bool any = false;
+    for (int i = 0; i < p.entries.size(); ++i)
+    {
+        const int c = i < self ? i : i + 1;
+        if (p.loose[i].isNotEmpty() || (juce::isPositiveAndBelow (i, p.params.size()) && p.params[i].isNotEmpty()) || fxEdited (c)) continue;
+        const auto l = readLoose (c);
+        if (l.isNotEmpty()) { p.loose.set (i, l); any = true; }
+    }
+    if (any) presetsChanged();
+}
+
+OctopusEngine::Live OctopusEngine::captureLive()
+{
+    Live l;
+    const auto& p = presets[(size_t) juce::jmax (0, cur)];
+    for (int c : blk)
+    {
+        const auto& f = fx.getReference (c);
+        const bool routing = roleAt (c) != Routing::none;
+        l.on[f.guid] = f.enabled;
+        const int b = boundGuids.indexOf (f.guid);
+        if (b < 0 || cur < 0 || f.offline) continue;
+        const int n = juce::jmin (400, host.numParams (c));
+        for (int q = 0; q < n; ++q)
+        {
+            double base = 0.0;
+            if (! baseAt (p, b, q, base)) continue;
+            const double v = valueOf (c, q);
+            if (std::abs (v - base) > 2.0e-4 && ! ignoredParam (c, q)) l.vals.push_back ({ f.guid, q, v });
+        }
+    }
+    return l;
+}
+
+OctopusEngine::Preset::Scene OctopusEngine::sceneFrom (const Live& l, const juce::StringArray& guids, const Preset::Scene& keep) const
+{
+    Preset::Scene s;
+    s.name = keep.name; s.level = keep.level; s.saved = keep.saved;
+    for (auto& g : guids) { const auto it = l.on.find (g); s.on.add (it == l.on.end() || it->second ? "1" : "0"); }
+    for (auto& v : l.vals) if (const int b = guids.indexOf (v.guid); b >= 0) s.vals.push_back ({ b, v.param, v.v });
+    return s;
+}
+
+void OctopusEngine::setScene (int f, bool quietly, bool dropEdits)
+{
+    if (cur < 0 || ! ready) return;
+    const auto& p = presets[(size_t) cur];
+    struct UndoMute { ChainHost& h; UndoMute (ChainHost& x) : h (x) { h.muteUndo (true); } ~UndoMute() { h.muteUndo (false); } } undoMute (host);
+    const bool wasLoading = inLoad;
+    inLoad = true;
+    // réglages : tous ceux qui changent d'une scène à l'autre reprennent la valeur du preset, puis celle de la scène
+    std::map<std::pair<int, int>, double> want;
+    for (auto& s : p.scenes)
+        if (s.saved) for (auto& v : s.vals) { double b = 0.0; if (baseAt (p, v.block, v.param, b)) want[{ v.block, v.param }] = b; }
+    // une scène rappelée au pied est toujours celle qui a été enregistrée : les réglages modifiés sans SAVE repartent aussi
+    if (dropEdits)
+        for (auto& e : captureLive().vals)
+            if (double b = 0.0; baseAt (p, boundGuids.indexOf (e.guid), e.param, b)) want[{ boundGuids.indexOf (e.guid), e.param }] = b;
+    if (f > 0) for (auto& v : p.scenes[(size_t) f].vals) want[{ v.block, v.param }] = v.v;
+    for (auto& [key, v] : want)
+    {
+        const int c = boundIndex (key.first);
+        if (c < 0 || expOf (fx.getReference (c).guid, key.second) != nullptr) continue;
+        if (std::abs (valueOf (c, key.second) - v) > 1.0e-7) setValue (c, key.second, v);
+    }
+    // blocs allumés / éteints
+    for (int b = 0; b < boundGuids.size(); ++b)
+    {
+        const int c = boundIndex (b);
+        if (c < 0 || roleAt (c) != Routing::none || ! juce::isPositiveAndBelow (b, p.entries.size())) continue;
+        const bool on = f > 0 ? p.scenes[(size_t) f].on[b] != "0" : p.onStates.size() == p.entries.size() ? p.onStates[b] == "1" : ! bypOf (p.entries[b]);
+        if (fx.getReference (c).enabled != on) setOn (c, on);
+    }
+    sc = f;
+    if (preload && preloadInit && cur / kSlots == slotBank) slotScene[cur % kSlots] = f;
+    applyLevel (cur);
+    swSeen.clear();
+    refreshNow();
+    inLoad = wasLoading;
+    touchInit = false; quietTouchUntil = juce::Time::getMillisecondCounterHiRes() + 400.0;
+    sigLoaded = trustCurrent() ? signature() : juce::String ("*");     // effets ajoutés ou déplacés depuis : toujours « EDITED »
+    sigPending = sigLoaded != "*";
+    recheckEdits();
+    ++gen;
+    if (! quietly) changed();
+}
+
+bool OctopusEngine::applyScene (int f)
+{
+    if (! juce::isPositiveAndBelow (f, kKeys) || ! sceneSaved (f) || ! ready) return false;
+    if (matching()) { cancelMatch(); return false; }
+    const bool was = modified(), chain = ! trustCurrent();
+    const juce::String lost = was && ! chain ? "  (" + (sc > 0 ? "scene " + juce::String::charToString ((juce::juce_wchar) ('A' + sc)) : label (cur)) + " : changes not saved)" : juce::String();
+    setScene (f, false, knobsModified (cur));
+    say ("Scene " + juce::String::charToString ((juce::juce_wchar) ('A' + f)) + "  " + sceneName (f) + lost, 4000.0);
+    return true;
+}
+
+// réglages notés « modifiés » : comparés de nouveau (la référence dépend de la scène)
+void OctopusEngine::recheckEdits()
+{
+    const auto it = edits.find (cur);
+    if (it == edits.end()) return;
+    auto& l = it->second;
+    for (size_t k = l.size(); k-- > 0;)
+    {
+        auto& e = l[k];
+        int c = -1;
+        for (int i = 0; i < fx.size() && c < 0; ++i) if (fx.getReference (i).guid == e.guid) c = i;
+        if (c < 0) { l.erase (l.begin() + (long) k); continue; }
+        if (e.param < 0) continue;
+        e.hasBase = baseOf (c, e.param, e.base);
+        if (e.hasBase && std::abs (valueOf (c, e.param) - e.base) <= 2.0e-4) l.erase (l.begin() + (long) k);
+    }
+    if (l.empty()) edits.erase (it);
+}
+
+bool OctopusEngine::saveScene (int f)
+{
+    if (! juce::isPositiveAndBelow (f, kKeys)) return false;
+    if (! ready) { say (status); return false; }
+    if (cur < 0 || ! presets[(size_t) cur].saved) { say ("SCENE : SAVE the preset first", 4000.0); return false; }
+    if (f == 0) return store (cur, 0);                            // A : le preset lui-même
+    if (matching()) { cancelMatch(); return false; }
+    refreshNow();
+    if (! trustCurrent()) return store (cur, f);                  // effets ajoutés, retirés ou déplacés : le preset est enregistré aussi
+    {   // capture, IR... changée dans un plugin : commune à toutes les scènes, elle est enregistrée avec le preset
+        const auto& p = presets[(size_t) cur];
+        const int self = juce::jlimit (0, p.entries.size(), p.selfPos);
+        for (int i = 0; i < p.entries.size(); ++i)
+        {
+            if (! hasState (p, i) || ChainChunk::typeLine (p.entries[i]).startsWith ("<JS")) continue;
+            int m = 0;
+            const auto want = coreOf (p.states[i], m);
+            if (want.isEmpty()) continue;
+            const auto now = coreOf (readState (i < self ? i : i + 1), m);
+            if (now.isNotEmpty() && now != want) return store (cur, f);
+        }
+    }
+    if (sc == 0) ensureBase();
+    const auto live = captureLive();
+    const auto L = juce::String::charToString ((juce::juce_wchar) ('A' + f));
+    remember ("SCENE " + L + " of " + label (cur), { cur });
+    auto& s = presets[(size_t) cur].scenes[(size_t) f];
+    const double lv = sc > 0 && sc != f ? presets[(size_t) cur].scenes[(size_t) sc].level : s.level;       // même niveau que ce qu'on entend
+    s = sceneFrom (live, boundGuids, s);
+    s.saved = true;
+    if (sc > 0) s.level = lv;
+    sc = f;
+    if (preload && preloadInit && cur / kSlots == slotBank) slotScene[cur % kSlots] = f;
+    applyLevel (cur);
+    sigLoaded = signature(); sigPending = false;
+    edits.erase (cur);
+    presetsChanged();
+    say ("Saved " + label (cur) + "  scene " + L + "  " + sceneName (f), 4000.0);
+    return true;
+}
+
+void OctopusEngine::renameScene (int f, const juce::String& name)
+{
+    if (cur < 0 || ! juce::isPositiveAndBelow (f, kKeys)) return;
+    const auto n = name.trim().substring (0, 24);
+    if (presets[(size_t) cur].scenes[(size_t) f].name == n) return;
+    remember ("RENAME SCENE " + juce::String::charToString ((juce::juce_wchar) ('A' + f)), { cur });
+    presets[(size_t) cur].scenes[(size_t) f].name = n;
+    presetsChanged();
+}
+
+// scène f = copie d'une autre (point de départ), rappelée aussitôt
+void OctopusEngine::copyScene (int from, int to)
+{
+    if (cur < 0 || from == to || to <= 0 || ! juce::isPositiveAndBelow (to, kKeys) || ! sceneSaved (from)) return;
+    auto& p = presets[(size_t) cur];
+    remember ("SCENE " + juce::String::charToString ((juce::juce_wchar) ('A' + to)) + " of " + label (cur), { cur });
+    auto& s = p.scenes[(size_t) to];
+    const auto name = s.name;
+    if (from > 0) s = p.scenes[(size_t) from];
+    else
+    {
+        s = {};
+        for (int b = 0; b < p.entries.size(); ++b) s.on.add ((p.onStates.size() == p.entries.size() ? p.onStates[b] == "1" : ! bypOf (p.entries[b])) ? "1" : "0");
+    }
+    s.name = name; s.saved = true;
+    presetsChanged();
+    applyScene (to);
+}
+
+void OctopusEngine::clearScene (int f)
+{
+    if (cur < 0 || f <= 0 || ! juce::isPositiveAndBelow (f, kKeys) || ! presets[(size_t) cur].scenes[(size_t) f].saved) return;
+    const auto L = juce::String::charToString ((juce::juce_wchar) ('A' + f));
+    if (sc == f) setScene (0, true);
+    remember ("CLEAR SCENE " + L, { cur });
+    presets[(size_t) cur].scenes[(size_t) f] = {};
+    presetsChanged();
+    say ("Scene " + L + " cleared", 3000.0);
+}
+
+void OctopusEngine::setSceneLevel (int f, double dB)
+{
+    if (cur < 0 || f <= 0 || ! sceneSaved (f)) return;
+    presets[(size_t) cur].scenes[(size_t) f].level = juce::jlimit (-kMaxLevel, kMaxLevel, dB);
+    applyLevel (cur);
+    presetsChanged();
 }
