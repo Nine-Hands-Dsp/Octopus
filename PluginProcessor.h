@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "NineHandsSize.h"
 #include "OctopusEngine.h"
 #include "TunerEngine.h"
 #include "Tunings.h"
@@ -82,9 +83,8 @@ public:
     static inline std::function<std::unique_ptr<ChainHost>()> testHost;      // outil de rendu : autre chaîne simulée
    #endif
     juce::AudioProcessorValueTreeState apvts;
-    std::atomic<int> uiWidth { 0 };         // v1.18.95 : largeur libre (coin bas droit tiré), 0 = taille du menu
     std::shared_ptr<void> sharedUi;         // v1.18.145 : images et polices des fenêtres, gardées fenêtre fermée
-    std::atomic<int> uiScaleIdx { -1 };     // -1 = taille par défaut (réglage commun) ; 0..3 = 50 / 60 / 75 / 100 %
+    NineHandsSize::OwnSize ownSize;         // taille choisie pour cette fenêtre, enregistrée avec le projet
 
     static constexpr const char* kTokenId = "octoid";
     static const char* const kTargetIds[OctopusEngine::numTargets];

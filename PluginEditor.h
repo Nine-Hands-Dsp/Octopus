@@ -1,6 +1,6 @@
 #pragma once
 #include "PluginProcessor.h"
-#include "WindowMinSize.h"
+#include "NineHandsSize.h"
 
 class PedalView;
 
@@ -13,13 +13,11 @@ public:
     void resized() override;
     void parentHierarchyChanged() override;
     void visibilityChanged() override;
-    int  getScaleIndex() const;          // 0..3 = 50 / 60 / 75 / 100 % (-1 = taille libre)
-    void setScaleIndex (int idx);        // -1 = taille par défaut (réglage commun, 60 % au départ)
+    NineHandsSize::SizeKeeper sizeKeeper;     // taille de la fenêtre (menu « Plugin Size », coin tiré, taille par défaut)
     OctopusProcessor& getProc() noexcept { return proc; }
 
     // outil de rendu / tests : ouvre une fenêtre de l'écran (0 = aucune, 1 = ajout d'effet, 2 = paramètres, 3 = banks, 4 = presets du plugin)
     juce::Rectangle<int> pedalArea() const;   // zone d'Octopus dans la fenêtre (taille choisie, centrée en plein écran)
-    int chosenWidth() const;                  // largeur de la taille choisie (Plugin size)
     void showScreen (int which, int arg = 0);
     void screenSearch (const juce::String& text, int chip);
     void screenPick (int visibleIndex);
@@ -44,11 +42,13 @@ private:
     double lastRendererCheckMs = 0.0;
     bool fillTried = false;              // une seule demande de place par agrandissement (pas de boucle avec l'hôte)
     bool fillingHost = false;            // la fenêtre du DAW est agrandie : Octopus en remplit toute la place libre
-    juce::Point<int> preFillSize, lastClamp;        // taille d'avant le plein écran, reprise au retour
+    int shrunkFor = 0;                   // largeur donnée par un écran trop petit (0 = aucun) : la taille voulue revient sur un grand écran
+    juce::Point<int> lastClamp;
     int maxW = 16384, maxH = 16384;      // taille maximale : l'écran où se trouve Octopus
+    static int widthOn (juce::Rectangle<int> area);
     void updateScreenLimits();
     void setFreeSize (int w);            // largeur libre, proportions gardées, entre 60 % et l'écran
-    wiga::WindowMinSize hostLock;        // fenetre du DAW : jamais sous 60 %, jamais au-dela de la taille maximale
+    NineHandsSize::HostLock hostLock;    // fenetre du DAW : jamais sous 60 %, jamais au-dela de la taille maximale
     void trackHostWindow();
     OctopusProcessor& proc;
     std::unique_ptr<PedalView> view;

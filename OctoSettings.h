@@ -45,21 +45,6 @@ namespace OctoSettings
     inline int expInvert() { auto x = current(); return x != nullptr && x->hasAttribute ("expInvert") ? (x->getIntAttribute ("expInvert") != 0 ? 1 : 0) : -1; }
     inline void setExpInvert (bool on) { setText ("expInvert", on ? "1" : "0"); }
 
-    // indice de taille (0 = 50 %, 1 = 60 %, 2 = 75 %, 3 = 100 %) ; 60 % si rien n'a été choisi
-    inline int defaultSize()
-    {
-        if (auto x = current())
-            return juce::jlimit (1, 3, x->getIntAttribute ("defaultSize", 1));   // 50 % retire (minimum 60 %)
-        return 1;
-    }
-    inline void setDefaultSize (int idx)
-    {
-        juce::XmlElement x ("OctopusSettings");
-        if (auto old = current()) x = *old;
-        x.setAttribute ("defaultSize", juce::jlimit (1, 3, idx));
-        commit (x);
-    }
-
     // halo des lettres lumineuses et du symbole de l'accordeur, en % (100 = normal), commun à toutes les fenêtres
     inline int haloPercent()
     {

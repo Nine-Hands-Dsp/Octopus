@@ -2329,10 +2329,14 @@ juce::String OctopusEngine::stateCore (const juce::String& state, int& numParams
     const auto e0 = raw.rfind ("</" + root + ">");
     if (e0 == std::string::npos || e0 < r0) return {};
     std::string xml = raw.substr (r0, e0 - r0);
-    // numéro de version du plugin dans la balise racine
-    const auto tagEnd = xml.find ('>');
-    const auto v = xml.find (" version=\"");
-    if (v != std::string::npos && v < tagEnd) { const auto q = xml.find ('"', v + 10); if (q != std::string::npos) xml.erase (v, q + 1 - v); }
+    // numéro de version du plugin et taille de sa fenêtre, dans la balise racine
+    for (const std::string name : { " version=\"", " windowSize=\"", " windowSizeAt=\"" })
+    {
+        const auto v = xml.find (name);
+        if (v == std::string::npos || v > xml.find ('>')) continue;
+        const auto q = xml.find ('"', v + name.size());
+        if (q != std::string::npos) xml.erase (v, q + 1 - v);
+    }
     // valeurs des paramètres
     std::string out; out.reserve (xml.size());
     size_t pos = 0;

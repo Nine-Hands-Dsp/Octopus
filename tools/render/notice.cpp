@@ -26,7 +26,7 @@ int main (int argc, char** argv)
     e.refreshNow();
     std::unique_ptr<AudioProcessorEditor> edp (proc.createEditor());
     auto* ed = static_cast<OctopusEditor*> (edp.get());
-    ed->setScaleIndex (3);                                              // 100 % : 1655 x 1238, capturé en 2x
+    ed->sizeKeeper.handle (NineHandsSize::idSize + 2);                                              // 100 % : 1655 x 1238, capturé en 2x
     auto pump = [] (int n) { for (int i = 0; i < n; ++i) MessageManager::getInstance()->runDispatchLoopUntil (33); };
     auto png = [&] (const Image& im, const String& n) { auto f = out.getChildFile (n + ".png"); f.deleteFile(); FileOutputStream os (f); PNGImageFormat().writeImageToStream (im, os); std::printf ("%s %d x %d\n", n.toRawUTF8(), im.getWidth(), im.getHeight()); };
     auto shot = [&] (const String& n, bool keepMessage = false)

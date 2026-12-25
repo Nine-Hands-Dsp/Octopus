@@ -752,12 +752,10 @@ int main (int argc, char** argv)
         e.setMode (OctopusEngine::presetMode);
     }
 
-    ed->setScaleIndex (0);
-    check (ed->getWidth() == 993 && ed->getHeight() == 743, "taille 50 % ramenée au minimum 60 % (v1.18.67) : " + String (ed->getWidth()) + " x " + String (ed->getHeight()));
-    shot ("octopus_50pc");
-    ed->setScaleIndex (-1);
-    check (ed->getWidth() == 993, "taille par défaut (60 % sans réglage) : " + String (ed->getWidth()));
-    ed->setScaleIndex (3);
+    auto scale = [&] (int i) { ed->sizeKeeper.handle (NineHandsSize::idSize + i); };      // 0, 1, 2 = 60, 75, 100 %
+    check (ed->getWidth() == 993 && ed->getHeight() == 743, "taille par défaut (60 % sans réglage) : " + String (ed->getWidth()) + " x " + String (ed->getHeight()));
+    shot ("octopus_60pc");
+    scale (2);
     shot ("octopus_100pc");
     {   // v1.18.96 : planche des icônes des plugins NINE HANDS | DSP (nouvelles icônes pour ceux qui avaient la prise)
         const char* names[] = { "509", "Ampire", "Anode", "Arc", "Backdraft", "Chroma", "Coilmines", "CompMix", "Crycat", "Darkbass",
@@ -788,21 +786,20 @@ int main (int argc, char** argv)
     {   // v1.18.95 : coin bas droit tiré (fenêtre normale) : Octopus remplit sa fenêtre, à n'importe quelle taille
         ed->setSize (1400, (int) std::lround (1400.0 * 743.0 / 993.0)); pump (3);
         check (ed->pedalArea().getWidth() >= 1398 && ed->pedalArea().getX() <= 1, "coin tiré : Octopus remplit la fenêtre (" + ed->pedalArea().toString() + ")");
-        check (ed->getScaleIndex() == -1, "coin tiré : aucune taille du menu cochée");
         ed->setSize (1500, 900); pump (3);      // v1.18.97 : fenêtre d'une autre forme : Octopus entier dedans, centré, jamais rogné
         check (ed->getLocalBounds().contains (ed->pedalArea()) && ed->pedalArea().getHeight() == 900
                && std::abs (ed->pedalArea().getCentreX() - 750) <= 1, "autre forme : Octopus entier et centré (" + ed->pedalArea().toString() + ")");
     }
     {   // plein écran (fenêtre du DAW agrandie, 1920 x 1009) : taille choisie, centrée, proportions gardées
         ed->showScreen (25, 1);
-        ed->setScaleIndex (3);
+        scale (2);
         ed->setSize (1920, 1009); pump (3);
         const auto a = ed->pedalArea();
         check (std::abs (a.getCentreX() - 960) <= 1 && a.getHeight() == 993, "plein écran : Octopus centré (" + a.toString() + ")");
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
         File f (out + "/octopus_fullscreen.png"); f.deleteFile();
         FileOutputStream os (f); PNGImageFormat().writeImageToStream (img, os);
-        ed->setScaleIndex (1); pump (3);                                 // taille choisie 60 % : reste à 60 %, centrée
+        scale (0); pump (3);                                 // taille choisie 60 % : reste à 60 %, centrée
         check (ed->getWidth() == 1920 && ed->pedalArea().getWidth() == 993 && std::abs (ed->pedalArea().getCentreX() - 960) <= 1,
                "plein écran à 60 % : fenêtre gardée, Octopus à 60 % centré (" + ed->pedalArea().toString() + ")");
         {
@@ -811,7 +808,7 @@ int main (int argc, char** argv)
             FileOutputStream os2 (f2); PNGImageFormat().writeImageToStream (img2, os2);
         }
         ed->showScreen (25, 0);
-        ed->setScaleIndex (3); pump (3);
+        scale (2); pump (3);
         check (ed->pedalArea() == ed->getLocalBounds(), "retour à 100 % : Octopus remplit la fenêtre");
     }
 

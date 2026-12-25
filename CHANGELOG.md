@@ -1,5 +1,12 @@
 # Octopus — changelog
 
+## 1.20.0 (25 déc. 2026)
+- La fenêtre s'ouvre tout de suite à la bonne taille : la taille par défaut choisie, jamais une autre avant.
+- Une taille changée dans une fenêtre (menu Plugin Size ou coin tiré à la souris) est gardée, à la taille exacte, et enregistrée avec le projet.
+- Default Size : une taille par défaut pour ce plugin (This Plugin) ou pour tous les plugins NINE HANDS | DSP (All My Plugins). Le dernier choix gagne : il s'applique à toutes les fenêtres, dans tous les projets.
+- Un preset rappelé ou une annulation ne change jamais la taille d'une fenêtre.
+- Sur un écran trop petit, la fenêtre s'adapte sans perdre la taille choisie : elle la reprend sur un écran plus grand.
+
 ## 1.19.1 (25 déc. 2026)
 - BANKS : les petits carrés de chaque bank montrent comment chaque preset a été enregistré : bleu en PRESET, orange en STOMP, vert en SCENE.
 

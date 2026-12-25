@@ -5958,21 +5958,11 @@ private:
     void addSizeMenu (PopupMenu& m)
     {
         auto* ed = findParentComponentOfClass<OctopusEditor>();
-        const int cur = ed != nullptr ? ed->getScaleIndex() : -1;
-        const int def = OctoSettings::defaultSize();
-        PopupMenu sub, defM;
-        for (int i = 1; i < L::kNumSizes; ++i)            // 60 / 75 / 100 % (50 % retire : minimum 60 %)
-        {
-            sub.addItem (910 + i, String (L::kSizeNames[i]) + (i == def ? "  (default)" : ""), true, cur == i);
-            defM.addItem (920 + i, L::kSizeNames[i], true, i == def);
-        }
-        sub.addSeparator();
-        sub.addSubMenu ("Default size (new windows)", defM);
-        // tronc commun des pédales : Plugin size puis Glow intensity, en dernier
+        // tronc commun des pédales : Plugin Size puis Glow Intensity, en dernier
         // v1.18.86 : un seul Glow intensity (25 / 50 / 75 / 100 %) pour le halo des lettres ET des anneaux des footswitchs ;
         // plus de « Letter glow » séparé. Les lignes gardent l'icône du glow (MenuStyle : raccourci "ico:glow").
         m.addSeparator();
-        m.addSubMenu ("Plugin size", sub);
+        if (ed != nullptr) m.addSubMenu ("Plugin Size", ed->sizeKeeper.menu());
         PopupMenu fsGlow;
         for (int pc = 25; pc <= 100; pc += 25)
         {
@@ -5982,7 +5972,7 @@ private:
             it.shortcutKeyDescription = "ico:glow";
             fsGlow.addItem (std::move (it));
         }
-        m.addSubMenu ("Glow intensity", fsGlow);
+        m.addSubMenu ("Glow Intensity", fsGlow);
     }
     static constexpr int kNumHalo = 9;
     static constexpr int kHalo[kNumHalo] = { 0, 25, 50, 75, 100, 125, 150, 175, 200 };
@@ -6005,13 +5995,10 @@ private:
         if (ed == nullptr) return;
         if (r >= 930 && r < 930 + kNumHalo) { setHalo (kHalo[r - 930]); return; }
         if (r >= 941 && r <= 944) { setHalo ((r - 940) * 25); return; }
-        if (r >= 910 && r < 910 + L::kNumSizes) ed->setScaleIndex (r - 910);
-        else if (r >= 920 && r < 920 + L::kNumSizes)
-        {
-            OctoSettings::setDefaultSize (r - 920);       // taille par défaut de toutes les fenêtres d'Octopus
-            ed->setScaleIndex (-1);                       // cette fenêtre suit la nouvelle taille par défaut
-            eng.say ("Default size : " + String (L::kSizeNames[r - 920]));
-        }
+        OctoSettings::flush();                            // réglages en attente (couleurs, glow) écrits avant la taille par défaut
+        if (! ed->sizeKeeper.handle (r)) return;
+        if (r >= NineHandsSize::idAll) eng.say ("Default Size, All My Plugins : " + String (NineHandsSize::allPercents[r - NineHandsSize::idAll]) + " %");
+        else if (r >= NineHandsSize::idDefault) eng.say ("Default Size : " + String (L::kSizeNames[r - NineHandsSize::idDefault + 1]));
     }
 
     // ------------------------------------------------------------ timer (30 Hz)
@@ -6145,8 +6132,18 @@ OctopusEditor::OctopusEditor (OctopusProcessor& p) : AudioProcessorEditor (&p), 
     setResizeLimits (minW, (int) std::lround ((double) minW * kH / kW), 16384, 16384);
     hostLock.setMinimumSize (minW, (int) std::lround ((double) minW * kH / kW));
     setOpaque (true);
-    if (proc.uiWidth.load() >= minW) setFreeSize (proc.uiWidth.load());
-    else setScaleIndex (jlimit (-1, L::kNumSizes - 1, proc.uiScaleIdx.load()));
+    // taille de la fenêtre : celle choisie pour elle (enregistrée avec le projet), sinon la taille par défaut ; elle s'ouvre
+    // tout de suite à une taille qui tient sur le plus grand écran
+    maxW = 0;
+    for (auto& d : Desktop::getInstance().getDisplays().displays) maxW = jmax (maxW, widthOn (d.userArea));
+    if (maxW < minW) maxW = 16384;
+    sizeKeeper.firstIndex = 1;                                                    // réglages : 1, 2, 3 = 60, 75, 100 %
+    sizeKeeper.open (*this, OctoSettings::file(), proc.ownSize, { { 60, L::kWidths[1] }, { 75, L::kWidths[2] }, { 100, L::kWidths[3] } }, 16384,
+                     [this] (int w)
+                     {
+                         if (fillingHost || hostLock.hostMaximized()) { resized(); repaint(); }   // plein écran : la fenêtre reste, Octopus se recentre à la nouvelle taille
+                         else setFreeSize (w);
+                     }, NineHandsSize::SizeKeeper::byWidth);
     view->initCaches();
 }
 
@@ -6188,25 +6185,21 @@ void OctopusEditor::checkRenderer()
     trackHostWindow();
 }
 
-// verrou de la fenetre du DAW (WindowMinSize) : rattache a chaque nouvelle fenetre hote
+// fenetre du DAW : verrou de taille (rattache a chaque nouvelle fenetre, une fois ouverte), plein ecran, ecran plus petit
 void OctopusEditor::trackHostWindow()
 {
-    if (auto* peer = getPeer())
+    hostLock.track (*this);
+    if (getPeer() != nullptr && isShowing())
     {
-        void* handle = peer->getNativeHandle();
-        if (handle != nullptr && ! hostLock.isAttachedTo (handle))
-        {
-            juce::Component::SafePointer<juce::Component> top (&peer->getComponent());
-            hostLock.attach (handle, [top] { return top != nullptr ? top->getWidth() : 0; });
-            hostLock.enforceNow();
-        }
+        if (! fillingHost) updateScreenLimits();
+        sizeKeeper.tick (fillingHost || hostLock.hostMaximized());
+        if (! hostLock.attached()) return;                         // l'hôte finit d'ouvrir sa fenêtre : on n'y touche pas
         // plein écran / fenêtre agrandie : l'hôte ne redimensionne pas toujours la vue du plugin (REAPER la laisse
         // en haut à gauche) ; Octopus prend alors toute la place libre et s'y centre à la taille choisie
         // v1.18.74 : une seule demande par agrandissement, et seulement pour grandir. En réponse, REAPER recale sa
         // fenêtre (bordures hors écran) et la zone libre rapetisse de quelques pixels : la redemander à chaque tic
         // faisait rétrécir la fenêtre en boucle (elle « vibrait » jusqu'à une bande de 120 px).
         const int minH = (int) std::lround ((double) L::kMinW * kH / kW);
-        if (! fillingHost) updateScreenLimits();
         if (hostLock.hostMaximized())
         {
             if (! fillTried)
@@ -6215,10 +6208,9 @@ void OctopusEditor::trackHostWindow()
                 int aw = 0, ah = 0;
                 if (hostLock.hostAvailableSize (aw, ah) && aw >= L::kMinW && ah >= minH && (aw > getWidth() + 2 || ah > getHeight() + 2))
                 {
-                    preFillSize = { getWidth(), getHeight() };
                     fillingHost = true;
                     setResizeLimits (L::kMinW, minH, 16384, 16384);      // la place libre peut dépasser la limite d'écran
-                    setSize (jmax (aw, getWidth()), jmax (ah, getHeight()));
+                    sizeKeeper.notAChoice ([&] { setSize (jmax (aw, getWidth()), jmax (ah, getHeight())); });
                 }
             }
         }
@@ -6227,10 +6219,10 @@ void OctopusEditor::trackHostWindow()
             fillTried = false;
             if (fillingHost)
             {
-                fillingHost = false;                               // retour en fenêtre normale : taille d'avant
+                fillingHost = false;                               // retour en fenêtre normale : taille voulue
                 maxW = maxH = 16384;                               // force la remise des limites d'écran
                 updateScreenLimits();
-                setFreeSize (preFillSize.x > 0 ? preFillSize.x : chosenWidth());
+                sizeKeeper.notAChoice ([this] { setFreeSize (sizeKeeper.wanted()); });
             }
         }
         // v1.18.97 : garde-fou, la vue ne doit jamais être plus grande que la place que lui laisse la fenêtre du DAW
@@ -6244,9 +6236,8 @@ void OctopusEditor::trackHostWindow()
             }
             else lastClamp = {};
         }
-        if (getWidth() < L::kMinW - 2 || getHeight() < (int) std::lround ((double) L::kMinW * kH / kW) - 2) hostLock.enforceNow();
     }
-    else hostLock.detach();
+    else sizeKeeper.tick (true);
 }
 
 void OctopusEditor::resetRenderer()
@@ -6257,24 +6248,40 @@ void OctopusEditor::resetRenderer()
 }
 
 void OctopusEditor::paint (Graphics& g) { g.fillAll (Colours::black); }
-void OctopusEditor::parentHierarchyChanged() { useSoftwareRenderer(); trackHostWindow(); }
+void OctopusEditor::parentHierarchyChanged() { useSoftwareRenderer(); hostLock.track (*this); }
 void OctopusEditor::visibilityChanged()      { useSoftwareRenderer(); if (isShowing()) repaint(); }
 
-// taille maximale = l'écran où se trouve Octopus (zone utile, moins la barre de titre et les bords de la fenêtre du DAW)
+// plus grande largeur d'Octopus sur un écran (zone utile, moins la barre de titre et les bords de la fenêtre du DAW)
+int OctopusEditor::widthOn (Rectangle<int> area)
+{
+    const int mh = jmax ((int) std::lround ((double) L::kMinW * kH / kW), area.getHeight() - 60);
+    return jmax (L::kMinW, jmin (area.getWidth() - 16, (int) ((double) mh * kW / kH)));
+}
+
+// taille maximale = l'écran où se trouve Octopus ; ce n'est pas un choix de taille : la taille voulue revient sur un écran assez grand
 void OctopusEditor::updateScreenLimits()
 {
-    if (getPeer() == nullptr) return;
     const auto* d = Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds());
     if (d == nullptr) return;
-    const auto ua = d->userArea;
-    const int mh = jmax ((int) std::lround ((double) L::kMinW * kH / kW), ua.getHeight() - 60);
-    const int mw = jmax (L::kMinW, jmin (ua.getWidth() - 16, (int) ((double) mh * kW / kH)));
-    const int mh2 = (int) std::lround ((double) mw * kH / kW);
-    if (mw == maxW && mh2 == maxH) return;
-    maxW = mw; maxH = mh2;
-    setResizeLimits (L::kMinW, (int) std::lround ((double) L::kMinW * kH / kW), maxW, maxH);
-    hostLock.setMaximumSize (maxW, maxH);
-    if (getWidth() > maxW + 2 || getHeight() > maxH + 2) setFreeSize (maxW);   // passée sur un écran plus petit
+    const int mw = widthOn (d->userArea), mh = (int) std::lround ((double) mw * kH / kW);
+    if (mw != maxW || mh != maxH)
+    {
+        maxW = mw; maxH = mh;
+        setResizeLimits (L::kMinW, (int) std::lround ((double) L::kMinW * kH / kW), maxW, maxH);
+        hostLock.setMaximumSize (maxW, maxH);
+        if (getWidth() > maxW + 2 || getHeight() > maxH + 2)           // passée sur un écran plus petit
+        {
+            shrunkFor = maxW;
+            sizeKeeper.notAChoice ([this] { setFreeSize (maxW); });
+        }
+    }
+    if (shrunkFor != 0 && maxW > shrunkFor && ! NineHandsSize::mouseButtonDown())    // revenue, entière, sur un écran plus grand
+    {
+        const int want = sizeKeeper.wanted(), w = jmin (want, maxW);
+        if (! d->userArea.contains (getScreenBounds().withSize (w, (int) std::lround ((double) w * kH / kW)))) return;
+        shrunkFor = want > maxW ? maxW : 0;
+        if (w > getWidth() + 2) sizeKeeper.notAChoice ([&] { setFreeSize (w); });
+    }
 }
 
 void OctopusEditor::setFreeSize (int w)
@@ -6288,55 +6295,20 @@ void OctopusEditor::setFreeSize (int w)
 void OctopusEditor::resized()
 {
     view->setBounds (pedalArea());        // jamais de setSize ici (boucle avec l'hôte à 125 / 150 %)
-    if (! fillingHost && getWidth() >= L::kMinW)                   // coin tiré : largeur gardée avec le projet
-    {
-        int match = -1;
-        for (int i = 1; i < L::kNumSizes; ++i) if (std::abs (getWidth() - L::kWidths[i]) <= 3) match = i;
-        proc.uiWidth = match >= 0 ? 0 : getWidth();
-        if (match >= 0 && proc.uiScaleIdx.load() != match && proc.uiScaleIdx.load() >= 0) proc.uiScaleIdx = match;
-    }
     for (auto* c : getChildren())                                  // la taille change : le nuancier se ferme
         if (auto* l = dynamic_cast<OctoPickerLayer*> (c); l != nullptr && l->getBounds() != getLocalBounds() && l->isVisible()) l->dismiss();
 }
 
 // zone d'Octopus dans la fenêtre : à la taille choisie (Plugin size), centrée quand la fenêtre est plus grande
 // (plein écran, fenêtre agrandie) ; réduite seulement si la fenêtre est plus petite que cette taille
-int OctopusEditor::chosenWidth() const
-{
-    const int idx = proc.uiScaleIdx.load();
-    return L::kWidths[jlimit (1, L::kNumSizes - 1, idx < 0 ? OctoSettings::defaultSize() : idx)];
-}
-
 Rectangle<int> OctopusEditor::pedalArea() const
 {
     const int avH = fillingHost ? getHeight() - 16 : getHeight();   // plein écran : marge pour le bas que l'hôte peut rogner
     // plein écran : taille choisie (Plugin size), centrée ; sinon Octopus remplit sa fenêtre (coin bas droit)
-    const double cap = fillingHost ? (double) chosenWidth() / kW : 1.0e9;
+    const double cap = fillingHost ? (double) sizeKeeper.wanted() / kW : 1.0e9;
     const double fit = jmin ((double) getWidth() / kW, (double) avH / kH, cap);
     const int w = jmax (1, (int) std::lround (kW * fit)), h = jmax (1, (int) std::lround (kH * fit));
     return { (getWidth() - w) / 2, (avH - h) / 2, w, h };
-}
-
-int OctopusEditor::getScaleIndex() const
-{
-    if (! fillingHost)                                      // fenêtre tirée au coin : coche seulement si une taille du menu
-    {
-        for (int i = 1; i < L::kNumSizes; ++i) if (std::abs (getWidth() - L::kWidths[i]) <= 3) return i;
-        return -1;
-    }
-    const int idx = proc.uiScaleIdx.load();
-    return idx < 0 ? OctoSettings::defaultSize() : jlimit (1, L::kNumSizes - 1, idx);
-}
-
-void OctopusEditor::setScaleIndex (int idx)
-{
-    idx = jlimit (-1, L::kNumSizes - 1, idx);
-    if (idx == 0) idx = 1;                                  // ancien 50 % : minimum 60 %
-    proc.uiScaleIdx = idx;                                  // -1 : suit la taille par défaut choisie dans le menu
-    const int w = L::kWidths[idx < 0 ? OctoSettings::defaultSize() : idx];
-    if (fillingHost || hostLock.hostMaximized()) { resized(); repaint(); return; }   // plein écran : la fenêtre reste, Octopus se recentre à la nouvelle taille
-    proc.uiWidth = 0;
-    setFreeSize (w);
 }
 
 void OctopusEditor::showScreen (int which, int arg)
