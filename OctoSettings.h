@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_core/juce_core.h>
 #include "NineHandsFolder.h"
+#include "NineHandsSettings.h"
 
 // Réglages communs à toutes les instances d'Octopus (fichier de l'utilisateur) : taille par défaut de la fenêtre.
 namespace OctoSettings
@@ -17,12 +18,11 @@ namespace OctoSettings
     inline std::unique_ptr<juce::XmlElement> current()             // réglages en cours (en attente ou ceux du fichier)
     {
         if (auto& p = pendingXml()) return std::make_unique<juce::XmlElement> (*p);
-        return juce::XmlDocument::parse (file());
+        return NineHandsSettings::copy (file());                    // fichier momentanément illisible : dernières valeurs connues, jamais un fichier vide
     }
     inline void commit (const juce::XmlElement& x)                  // écriture immédiate (inclut ce qui était en attente)
     {
-        file().getParentDirectory().createDirectory();
-        x.writeTo (file());
+        NineHandsSettings::replace (file(), x);                      // écriture vérifiée, refaite si besoin
         pendingXml().reset();
     }
     inline void stage (const juce::XmlElement& x) { pendingXml() = std::make_unique<juce::XmlElement> (x); }

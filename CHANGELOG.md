@@ -1,5 +1,8 @@
 # Octopus — changelog
 
+## 1.18.144 (25 déc. 2026)
+- Réglages communs à toutes les fenêtres (taille par défaut, couleurs, favoris) : ils ne peuvent plus se perdre.
+
 ## 1.18.143 (25 déc. 2026)
 - Freeze Shimmer : Octopus le coupe et le rallume avec son propre interrupteur (Engage). La reverb s'éteint naturellement au lieu de s'arrêter net.
 - Delays, reverbs et freeze : si le bypass du format VST3 était resté allumé dans un ancien projet ou preset, le bloc s'affiche éteint, et le rallumer rend bien le son.
