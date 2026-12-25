@@ -13,6 +13,8 @@ public:
     void resized() override;
     void parentHierarchyChanged() override;
     void visibilityChanged() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
     NineHandsSize::SizeKeeper sizeKeeper;     // taille de la fenêtre (menu « Plugin Size », coin tiré, taille par défaut)
     OctopusProcessor& getProc() noexcept { return proc; }
 
@@ -49,6 +51,11 @@ private:
     void updateScreenLimits();
     void setFreeSize (int w);            // largeur libre, proportions gardées, entre 60 % et l'écran
     NineHandsSize::HostLock hostLock;    // fenetre du DAW : jamais sous 60 %, jamais au-dela de la taille maximale
+    bool ratioKept = false;              // coin d'Octopus tiré à la souris : proportions gardées pendant le geste
+    bool edgeDragged = false;            // taille changée souris enfoncée (coin ou bord de la fenêtre)
+    double lastResizeMs = 0.0;
+    void keepRatio (bool on);
+    void fitWindow();
     void trackHostWindow();
     OctopusProcessor& proc;
     std::unique_ptr<PedalView> view;

@@ -6123,6 +6123,7 @@ OctopusEditor::OctopusEditor (OctopusProcessor& p) : AudioProcessorEditor (&p), 
     view = std::make_unique<PedalView> (proc);
     addAndMakeVisible (*view);
     setResizable (true, true);
+    addMouseListener (this, true);                                                // coin en bas à droite : voir mouseDown()
     const int minW = L::kMinW;                                                    // jamais plus petit que 60 %
     // v1.18.95 : le coin bas droit agrandit Octopus (proportions gardées), entre 60 % et la taille de l'écran où il
     // se trouve ; le centrage (taille du menu Plugin size, noir autour) ne se fait qu'en plein écran
@@ -6193,6 +6194,7 @@ void OctopusEditor::trackHostWindow()
     {
         if (! fillingHost) updateScreenLimits();
         sizeKeeper.tick (fillingHost || hostLock.hostMaximized());
+        if (ratioKept && ! NineHandsSize::mouseButtonDown()) keepRatio (false);
         if (! hostLock.attached()) return;                         // l'hôte finit d'ouvrir sa fenêtre : on n'y touche pas
         // plein écran / fenêtre agrandie : l'hôte ne redimensionne pas toujours la vue du plugin (REAPER la laisse
         // en haut à gauche) ; Octopus prend alors toute la place libre et s'y centre à la taille choisie
@@ -6236,8 +6238,40 @@ void OctopusEditor::trackHostWindow()
             }
             else lastClamp = {};
         }
+        // bord de la fenêtre tiré à la souris : au relâchement, elle se cale sur Octopus (fenêtre de l'hôte à part ; ancré
+        // dans l'hôte, Octopus garde la place qu'on lui donne)
+        if (edgeDragged && ! NineHandsSize::mouseButtonDown() && Time::getMillisecondCounterHiRes() - lastResizeMs > 200.0)
+        {
+            edgeDragged = false;
+            int aw = 0, ah = 0;
+            if (! fillingHost && ! hostLock.hostMaximized() && hostLock.hostAvailableSize (aw, ah)) fitWindow();
+        }
     }
     else sizeKeeper.tick (true);
+}
+
+// coin tiré à la souris : la fenêtre garde les proportions d'Octopus pendant le geste (pas de bande noire autour) ; les tailles
+// données par l'hôte (plein écran, fenêtre agrandie) restent libres
+void OctopusEditor::mouseDown (const MouseEvent& e) { if (e.eventComponent == resizableCorner.get()) keepRatio (true); }
+void OctopusEditor::mouseUp (const MouseEvent&)     { keepRatio (false); }
+
+void OctopusEditor::keepRatio (bool on)
+{
+    on = on && ! fillingHost && ! hostLock.hostMaximized();
+    if (on == ratioKept) return;
+    ratioKept = on;
+    if (auto* c = getConstrainer()) c->setFixedAspectRatio (on ? (double) kW / (double) kH : 0.0);
+}
+
+// la fenêtre prend la taille d'Octopus tel qu'il est affiché : c'est elle qui est gardée avec le projet
+void OctopusEditor::fitWindow()
+{
+    const int w = pedalArea().getWidth(), h = (int) std::lround ((double) w * kH / kW);
+    if (std::abs (getWidth() - w) <= 2 && std::abs (getHeight() - h) <= 2) return;
+    proc.ownSize.clear();                                          // égale à la taille par défaut : la fenêtre la suit
+    if (std::abs (w - sizeKeeper.wanted()) > 2) proc.ownSize.choose (w, Time::currentTimeMillis());
+    sizeKeeper.notAChoice ([this, w] { setFreeSize (w); });
+    proc.updateHostDisplay (AudioProcessorListener::ChangeDetails().withNonParameterStateChanged (true));
 }
 
 void OctopusEditor::resetRenderer()
@@ -6295,6 +6329,8 @@ void OctopusEditor::setFreeSize (int w)
 void OctopusEditor::resized()
 {
     view->setBounds (pedalArea());        // jamais de setSize ici (boucle avec l'hôte à 125 / 150 %)
+    lastResizeMs = Time::getMillisecondCounterHiRes();
+    if (hostLock.attached() && ! fillingHost && NineHandsSize::mouseButtonDown()) edgeDragged = true;     // voir trackHostWindow()
     for (auto* c : getChildren())                                  // la taille change : le nuancier se ferme
         if (auto* l = dynamic_cast<OctoPickerLayer*> (c); l != nullptr && l->getBounds() != getLocalBounds() && l->isVisible()) l->dismiss();
 }
