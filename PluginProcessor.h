@@ -73,6 +73,7 @@ public:
     void chromaSetReference (int hz);     // -1 : revenir à l'accordage de CHROMA
     bool tuningOverridden() const { return overrideKey.isNotEmpty(); }
     // mini CHROMA de l'en-tête : l'accordeur écoute tant qu'une fenêtre d'Octopus est ouverte
+    bool backupBanks (const juce::String& why);      // copie datée des presets dans Backups
     void setMiniTuner (bool on) { miniTunerUsers += on ? 1 : -1; }
     // Semitones : transposition en entrée (globale, rappelée par les presets qui en gardent une)
     int  semitonesPreset() const noexcept { return semiIdx.load(); }
@@ -82,6 +83,7 @@ public:
    #endif
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<int> uiWidth { 0 };         // v1.18.95 : largeur libre (coin bas droit tiré), 0 = taille du menu
+    std::shared_ptr<void> sharedUi;         // v1.18.145 : images et polices des fenêtres, gardées fenêtre fermée
     std::atomic<int> uiScaleIdx { -1 };     // -1 = taille par défaut (réglage commun) ; 0..3 = 50 / 60 / 75 / 100 %
 
     static constexpr const char* kTokenId = "octoid";
@@ -139,6 +141,7 @@ private:
     double sampleRate = 48000.0;
     std::atomic<int> miniTunerUsers { 0 };
     void syncTunerThread();
+    int tunerDetail() const;                            // v1.18.145 : précision de l'accordeur selon ce qui est affiché
     // Semitones (thread audio : atomiques seulement)
     std::atomic<int> semiIdx { 0 };
     sw::PitchShifter shifter;
@@ -178,6 +181,10 @@ private:
     std::shared_ptr<bool> libAlive = std::make_shared<bool> (true);
     juce::ThreadPool libPool { 1 };
     juce::Time libSeen;
+    int libUnreadable = 0;                              // v1.18.145 : bibliothèque présente mais illisible (occupée, abîmée)
+    juce::String libBackupDay;                          // jour de la dernière copie automatique de la bibliothèque
+    void takeState (const juce::ValueTree& engineTree); // état reçu de REAPER (ouverture, annulation...)
+    void saveLibrary (const juce::File& f, juce::MemoryBlock bin);
 
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OctopusProcessor)

@@ -197,6 +197,7 @@ public:
     // v1.18.112 : réserve de plugins (plugins retirés par un changement de preset gardés chargés, coupés, sur une piste
     // cachée, pour revenir sans rechargement)
     bool importBanks (const juce::ValueTree& t);
+    static bool isBanksTree (const juce::ValueTree& t) { return t.hasType ("OCTOPUS_BANKS") || t.hasType ("OCTOPUS"); }
     void replacePresets (const juce::ValueTree& t);    // v1.18.102 : bibliothèque commune à tous les Octopus
 
     // ---- MIDI
@@ -286,7 +287,7 @@ private:
     std::array<int, kCombos> comboCcNum { 26, 27, 28 };
     bool inCombo (int f) const;                          // ce footswitch fait partie d'un double appui actif
 
-    struct BypassInfo { int param = -1; bool invert = false; int vst = -1; };      // vst : bypass que le format VST3 ajoute à côté
+    struct BypassInfo { int param = -1; bool invert = false; int vst = -1; bool retry = false; };      // vst : bypass que le format VST3 ajoute à côté
     std::map<juce::String, BypassInfo> bypassCache;      // par instance (guid)
     // v1.18.109 : dernier état vu (case REAPER, interrupteur de la pédale) des blocs coupés par REAPER, pour que le
     // bouton de la pédale garde sa fonction : on suit ses changements au lieu de le remettre sur ON
@@ -307,6 +308,8 @@ private:
     bool fastSwitch (int idx, juce::Array<int>& reload);   // v1.18.101 : changement sans lecture de la piste
     // v1.18.108 : la piste a toujours la chaîne du preset en cours (mêmes effets, même ordre) : on peut s'y fier sans la relire
     bool trustCurrent() const;
+    juce::Array<int> stompPositions (int f) const;
+    void stompsChanged();
     static juce::String stateCore (const juce::String& state, int& numParams);   // v1.18.114 : état sans les valeurs des potards
     static bool hasState (const Preset& p, int i) { return juce::isPositiveAndBelow (i, p.states.size()) && p.states[i].containsChar ('\n'); }
     bool applyState (int chainIndex, const Preset& p, int i);

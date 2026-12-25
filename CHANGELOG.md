@@ -1,5 +1,20 @@
 # Octopus — changelog
 
+## 1.18.145 (25 déc. 2026)
+- Presets : un preset effacé (CLEAR) le reste. Il revenait à la session suivante.
+- Presets : annuler dans REAPER (Ctrl+Z) ne fait plus perdre les presets enregistrés depuis.
+- Presets : un preset enregistré juste avant de fermer REAPER est toujours gardé.
+- Presets : une bibliothèque momentanément illisible n'est plus remplacée ; vraiment abîmée, elle est mise de côté. Une copie par jour dans le dossier Backups (les 10 dernières).
+- STOMP : les blocs attribués à un footswitch sont gardés tout de suite dans le preset en cours. Avant, ils étaient perdus au changement de preset sans SAVE.
+- BANKS : CLEAR, et PASTE sur un preset déjà enregistré, demandent une confirmation comme SAVE. IMPORT garde d'abord une copie de tes presets dans Backups.
+- Un effet momentanément hors ligne retrouve son propre interrupteur quand il revient.
+- Fenêtre : ouverture immédiate dès la deuxième fois, et environ 30 Mo de mémoire en moins par fenêtre d'Octopus ouverte.
+- Accordeur : mêmes mesures, quatre fois moins de calcul ; l'écran ne redessine que ce qui bouge (rien quand on ne joue pas).
+- Panneau des réglages : tourner un potard ne redessine que sa case, et l'affichage suit à chaque image.
+- Piste REAPER : moitié moins de demandes à REAPER au repos avec une chaîne simple, quatre à cinq fois moins avec les presets pré-chargés, et plus aucune écriture au repos.
+- Fenêtre réduite ou onglet caché : l'accordeur et les animations s'arrêtent.
+- Affichage net quand Windows agrandit l'écran (125 %, 150 %...) ; les messages longs de la ligne d'état rétrécissent avant d'être coupés.
+
 ## 1.18.144 (25 déc. 2026)
 - Réglages communs à toutes les fenêtres (taille par défaut, couleurs, favoris) : ils ne peuvent plus se perdre.
 

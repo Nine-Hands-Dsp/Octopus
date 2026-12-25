@@ -118,6 +118,7 @@ struct ReaperBridge::Api
     int   (*GetTrackNumSends) (void* track, int category) = nullptr;
     void* (*GetSetTrackSendInfo) (void* track, int category, int idx, const char* parm, void* set) = nullptr;
     bool  (*SetTrackSendInfo_Value) (void* track, int category, int idx, const char* parm, double v) = nullptr;
+    double (*GetTrackSendInfo_Value) (void* track, int category, int idx, const char* parm) = nullptr;   // v1.18.145
     void  (*TrackList_AdjustWindows) (bool isMinor) = nullptr;                                     // v1.18.136
     int   (*CountTrackMediaItems) (void* track) = nullptr;                                          // v1.18.137
     // v1.18.139 : fenêtre MIDI, noms des CC, bouton « Pédales »
@@ -246,6 +247,7 @@ void ReaperBridge::resolve()
     getApi (reaper, a.GetTrackNumSends, "GetTrackNumSends");
     getApi (reaper, a.GetSetTrackSendInfo, "GetSetTrackSendInfo");
     getApi (reaper, a.SetTrackSendInfo_Value, "SetTrackSendInfo_Value");
+    getApi (reaper, a.GetTrackSendInfo_Value, "GetTrackSendInfo_Value");
     getApi (reaper, a.TrackList_AdjustWindows, "TrackList_AdjustWindows");
     getApi (reaper, a.CountTrackMediaItems, "CountTrackMediaItems");
     getApi (reaper, a.GetNumMIDIInputs, "GetNumMIDIInputs");
@@ -330,6 +332,16 @@ bool ReaperBridge::looksLikeOctopus (int raw)
 // Retrouve CETTE instance dans la chaîne : son paramètre 0 ("instance") vaut un jeton aléatoire propre à l'instance.
 bool ReaperBridge::locateSelf()
 {
+    // v1.18.145 : même piste, même nombre d'effets, même identifiant à la même place : c'est toujours cette instance.
+    // La recherche complète (qui voit aussi une copie d'Octopus portant le même jeton) est refaite 1 à 2 fois par seconde
+    auto& mm = selfMemo;
+    if (mm.raw >= 0 && mm.track == track && nowMs() - mm.ms < 700.0 && rawCount (mm.flag != 0) == mm.count
+        && guidOf (track, mm.raw | mm.flag) == mm.guid)
+    {
+        selfRaw = mm.raw; chainFlag = mm.flag; clash = false;
+        return true;
+    }
+    mm.raw = -1;
     selfRaw = -1; chainFlag = 0; clash = false;
     const double mine = tokenFn ? tokenFn() : -1.0;
     for (int pass = 0; pass < 2 && selfRaw < 0; ++pass)
@@ -356,6 +368,12 @@ bool ReaperBridge::locateSelf()
             if (err < 2.0e-6) { ++matches; if (err < bestErr) { bestErr = err; best = i; } }
         }
         if (best >= 0) { selfRaw = best; chainFlag = flag; clash = matches > 1; }
+    }
+    if (selfRaw >= 0 && ! clash)
+    {
+        mm.track = track; mm.raw = selfRaw; mm.flag = chainFlag; mm.count = rawCount (chainFlag != 0);
+        mm.guid = guidOf (track, selfRaw | chainFlag); mm.ms = nowMs();
+        if (mm.guid.isEmpty()) mm.raw = -1;
     }
     return selfRaw >= 0;
 }
@@ -423,9 +441,17 @@ FxInfo ReaperBridge::info (int i)
     const int raw = i | chainFlag;
     char buf[1024] = {};
     if (a.TrackFX_GetFXName (track, raw, buf, (int) sizeof (buf))) f.name = utf8 (buf);
-    buf[0] = 0;
-    if (a.TrackFX_GetNamedConfigParm != nullptr && a.TrackFX_GetNamedConfigParm (track, raw, "fx_name", buf, (int) sizeof (buf)))
-        f.original = utf8 (buf);
+    f.guid = guidOf (track, raw);
+    // nom d'origine : il ne change pas pour un effet donné (relu toutes les 10 s au cas où)
+    if (nowMs() - fxNamesMs > 10000.0) { fxNames.clear(); fxNamesMs = nowMs(); }
+    if (const auto it = fxNames.find (f.guid); it != fxNames.end() && f.guid.isNotEmpty()) f.original = it->second;
+    else
+    {
+        buf[0] = 0;
+        if (a.TrackFX_GetNamedConfigParm != nullptr && a.TrackFX_GetNamedConfigParm (track, raw, "fx_name", buf, (int) sizeof (buf)))
+            f.original = utf8 (buf);
+        if (f.original.isNotEmpty() && f.guid.isNotEmpty()) fxNames[f.guid] = f.original;
+    }
     if (f.original.isEmpty()) f.original = f.name;
     buf[0] = 0;
     if (a.TrackFX_GetNamedConfigParm != nullptr && a.TrackFX_GetNamedConfigParm (track, raw, "parallel", buf, (int) sizeof (buf)))
@@ -433,12 +459,6 @@ FxInfo ReaperBridge::info (int i)
     f.enabled = a.TrackFX_GetEnabled (track, raw);
     f.offline = a.TrackFX_GetOffline != nullptr && a.TrackFX_GetOffline (track, raw);
     f.open = a.TrackFX_GetOpen != nullptr && a.TrackFX_GetOpen (track, raw);
-    if (auto* g = a.TrackFX_GetFXGUID (track, raw))
-    {
-        char gs[64] = {};
-        a.guidToString (g, gs);
-        f.guid = utf8 (gs);
-    }
     f.isSelf = (i == selfRaw);
     return f;
 }
@@ -963,14 +983,7 @@ void ReaperBridge::tidyWindowTitles()
             }
     };
     if (home != nullptr) tidy (home, chainFlag);
-    if (selfGuid.isEmpty() || api->GetSetMediaTrackInfo_String == nullptr) return;
-    const int n = api->CountTracks (project);
-    for (int t = 0; t < n; ++t)
-    {
-        auto* tr = api->GetTrack (project, t);
-        if (tr == nullptr || tr == home) continue;
-        if (slotIndexOf (tr) >= 0) tidy (tr, 0);
-    }
+    for (int k = 0; k < 8; ++k) if (auto* tr = slotTrack (k)) tidy (tr, 0);
 }
 
 void ReaperBridge::dropLegacyCache()
@@ -1069,11 +1082,17 @@ void* ReaperBridge::slotTrack (int k)
     if (! juce::isPositiveAndBelow (k, 8) || selfGuid.isEmpty() || api->GetSetMediaTrackInfo_String == nullptr || api->CountTracks == nullptr) return nullptr;
     auto named = [&] (void* tr) { return tr != nullptr && slotIndexOf (tr) == k; };
     if (auto* c = slotCache[k]; c != nullptr && (api->ValidatePtr2 == nullptr || api->ValidatePtr2 (project, c, "MediaTrack*")) && named (c)) return c;
+    if (slotCache[k] != nullptr) slotScan = {};             // piste connue disparue (annulation...) : cherchée tout de suite
     slotCache[k] = nullptr;
+    // v1.18.145 : un seul parcours des pistes pour tous les presets ; « pas trouvé » est retenu 1 s (tant que le nombre de
+    // pistes ne change pas). Avant, chaque preset absent faisait relire toutes les pistes, dix fois par seconde
     const int n = api->CountTracks (project);
+    if (scanFresh (slotScan, n)) return nullptr;
+    slotScan = { n, nowMs() };
     for (int t = 0; t < n; ++t)
-        if (auto* tr = api->GetTrack (project, t); tr != home && named (tr)) { slotCache[k] = tr; return tr; }
-    return nullptr;
+        if (auto* tr = api->GetTrack (project, t); tr != nullptr && tr != home)
+            if (const int j = slotIndexOf (tr); j >= 0 && slotCache[j] == nullptr) slotCache[j] = tr;
+    return slotCache[k];
 }
 
 int ReaperBridge::sendIndex (void* dest)
@@ -1240,8 +1259,11 @@ void* ReaperBridge::midiTrackPtr()
     if (selfGuid.isEmpty() || api->CountTracks == nullptr) return nullptr;
     if (midiCache != nullptr && (api->ValidatePtr2 == nullptr || api->ValidatePtr2 (project, midiCache, "MediaTrack*"))
         && trackExt (midiCache, "nh_octopus_midi") == selfGuid) return midiCache;
+    if (midiCache != nullptr) midiScan = {};
     midiCache = nullptr;
     const int n = api->CountTracks (project);
+    if (scanFresh (midiScan, n)) return nullptr;
+    midiScan = { n, nowMs() };
     for (int t = 0; t < n; ++t)
         if (auto* tr = api->GetTrack (project, t); tr != nullptr && tr != home && trackExt (tr, "nh_octopus_midi") == selfGuid) return midiCache = tr;
     return nullptr;
@@ -1283,24 +1305,28 @@ juce::String ReaperBridge::midiTrack (const juce::String& device)
         }
     if (dev < 0) return "MIDI controller " + device + " not found (unplugged or turned off in REAPER's MIDI devices)";
 
-    bool changedSomething = false;
+    // v1.18.145 : appelé 3 fois par seconde. Tant que tout est en place, rien n'est écrit et l'affichage de REAPER n'est pas
+    // suspendu (il l'était à chaque passage, et les réglages de l'envoi étaient réécrits)
+    bool changedSomething = false, held = false;
+    auto hold = [&] { if (! held && api->PreventUIRefresh != nullptr) { api->PreventUIRefresh (1); held = true; } };
     auto setV = [&] (void* t, const char* prm, double v)
     {
-        if (std::abs (api->GetMediaTrackInfo_Value (t, prm) - v) > 1e-9) { api->SetMediaTrackInfo_Value (t, prm, v); changedSomething = true; }
+        if (std::abs (api->GetMediaTrackInfo_Value (t, prm) - v) > 1e-9) { hold(); api->SetMediaTrackInfo_Value (t, prm, v); changedSomething = true; }
     };
-    if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (1);
     // v1.18.137 : la piste est l'enfant de la piste d'Octopus (dossier replié à sa création), juste sous elle. Piste d'une
     // version précédente (cachée, après les presets) sans objet : refaite à sa place.
     const int homeIdx = (int) api->GetMediaTrackInfo_Value (home, "IP_TRACKNUMBER") - 1;
     if (tr != nullptr && (int) api->GetMediaTrackInfo_Value (tr, "IP_TRACKNUMBER") - 1 != homeIdx + 1
         && (api->CountTrackMediaItems == nullptr || api->CountTrackMediaItems (tr) == 0))
     {
+        hold();
         deleteOwnTrack (tr);
         midiCache = tr = nullptr;
         changedSomething = true;
     }
     if (tr == nullptr)
     {
+        hold();
         const double h = api->GetMediaTrackInfo_Value (home, "I_FOLDERDEPTH");
         if (api->InsertTrackInProject != nullptr) api->InsertTrackInProject (project, homeIdx + 1, 0);
         else api->InsertTrackAtIndex (homeIdx + 1, false);
@@ -1339,12 +1365,17 @@ juce::String ReaperBridge::midiTrack (const juce::String& device)
         int si = -1;
         for (int i = 0, n = api->GetTrackNumSends (tr, 0); i < n && si < 0; ++i)
             if (api->GetSetTrackSendInfo (tr, 0, i, "P_DESTTRACK", nullptr) == home) si = i;
-        if (si < 0) { si = api->CreateTrackSend (tr, home); changedSomething = true; }
+        if (si < 0) { hold(); si = api->CreateTrackSend (tr, home); changedSomething = true; }
         if (si >= 0)
         {
-            api->SetTrackSendInfo_Value (tr, 0, si, "I_SRCCHAN", -1.0);       // pas de son, seulement le MIDI
-            api->SetTrackSendInfo_Value (tr, 0, si, "I_MIDIFLAGS", 0.0);
-            api->SetTrackSendInfo_Value (tr, 0, si, "B_MUTE", 0.0);
+            auto setS = [&] (const char* prm, double v)
+            {
+                if (api->GetTrackSendInfo_Value == nullptr || std::abs (api->GetTrackSendInfo_Value (tr, 0, si, prm) - v) > 1e-9)
+                    api->SetTrackSendInfo_Value (tr, 0, si, prm, v);
+            };
+            setS ("I_SRCCHAN", -1.0);                                          // pas de son, seulement le MIDI
+            setS ("I_MIDIFLAGS", 0.0);
+            setS ("B_MUTE", 0.0);
         }
         // une autre piste qui envoie déjà ce contrôleur à Octopus : chaque appui arriverait deux fois
         const double in = 4096.0 + dev * 32.0;
@@ -1361,7 +1392,7 @@ juce::String ReaperBridge::midiTrack (const juce::String& device)
         if (warn.isEmpty() && api->GetMediaTrackInfo_Value (home, "I_RECARM") > 0.5 && sameInput (home))
             warn = "Octopus's track already listens to " + device + " : set its input back to your guitar";
     }
-    if (api->PreventUIRefresh != nullptr) api->PreventUIRefresh (-1);
+    if (held) api->PreventUIRefresh (-1);
     // v1.18.136 : piste re-masquée (affichée à la main par le Track Manager...) : REAPER ne redessine la liste des pistes
     // qu'à la demande
     if (changedSomething && api->TrackList_AdjustWindows != nullptr) api->TrackList_AdjustWindows (false);
@@ -1524,6 +1555,9 @@ bool ReaperBridge::repairMidiFolder (void* tr)
     if ((int) api->GetMediaTrackInfo_Value (tr, "IP_TRACKNUMBER") - 1 != homeIdx + 1) return false;
     const double hd0 = api->GetMediaTrackInfo_Value (home, "I_FOLDERDEPTH");
     const double md0 = api->GetMediaTrackInfo_Value (tr, "I_FOLDERDEPTH");
+    // v1.18.145 : déjà vérifié avec ces valeurs il y a moins d'une seconde : pas de nouveau parcours de toutes les pistes
+    const int total0 = api->CountTracks (project);
+    if (folderSeen.home == hd0 && folderSeen.midi == md0 && folderSeen.count == total0 && nowMs() - folderSeen.ms < 1000.0) return false;
     double hd = hd0, md = md0;
     if (hd < 0.5) { md = hd + md - 1.0; hd = 1.0; }                 // plus de dossier : la piste MIDI redevient enfant
     double total = 0.0;
@@ -1536,6 +1570,7 @@ bool ReaperBridge::repairMidiFolder (void* tr)
     bool changed = false;
     if (std::abs (hd - hd0) > 1e-9) { api->SetMediaTrackInfo_Value (home, "I_FOLDERDEPTH", hd); changed = true; }
     if (std::abs (md - md0) > 1e-9) { api->SetMediaTrackInfo_Value (tr, "I_FOLDERDEPTH", md); changed = true; }
+    folderSeen = { hd, md, nowMs(), total0 };
     return changed;
 }
 
@@ -1670,6 +1705,9 @@ void ReaperBridge::slotSyncMix()
     static const char* const prm[] = { "D_VOL", "D_PAN", "D_WIDTH", "B_MUTE", "I_PANMODE", "D_DUALPANL", "D_DUALPANR" };
     double v[7];
     for (int i = 0; i < 7; ++i) v[i] = api->GetMediaTrackInfo_Value (home, prm[i]);
+    // v1.18.145 : rien n'a bougé depuis la dernière fois : pistes des presets revérifiées une fois par seconde seulement
+    if (mixSlot == slotWanted && nowMs() - mixMs < 1000.0 && std::equal (v, v + 7, mixSeen)) return;
+    std::copy (v, v + 7, mixSeen); mixSlot = slotWanted; mixMs = nowMs();
     bool shown = false;
     for (int k = 0; k < 8; ++k)
         if (auto* tr = slotTrack (k))

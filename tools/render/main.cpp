@@ -231,7 +231,7 @@ int main (int argc, char** argv)
         check (ec2 >= 0 && e.chain().getReference (ec2).guid == g && h.getParam (ec2, 9) < 0.5 && h.info (ec2).enabled,
                "rappel du preset : interrupteur de la pédale remis sur OFF sans recharger le plugin");
         e.setBypassPref (e.chain().getReference (ec2).original, OctopusEngine::bypassReaper);
-        check (! e.usesPedalBypass (ec2) && ! h.info (ec2).enabled && h.getParam (ec2, 9) > 0.5, "mode REAPER : l'effet reste OFF, coupé par REAPER, interrupteur de la pédale remis sur ON");
+        check (! e.usesPedalBypass (ec2) && ! h.info (ec2).enabled && h.getParam (ec2, 9) < 0.5, "mode REAPER : l'effet reste OFF, coupé par REAPER, interrupteur de la pédale sur OFF aussi");
         e.toggle (ec2);
         check (h.info (ec2).enabled && e.chain().getReference (ec2).enabled, "mode REAPER : ON par REAPER");
         auto st = e.toTree();
@@ -896,6 +896,41 @@ int main (int argc, char** argv)
     // longue chaîne : défilement
     for (int i = 0; i < 9; ++i) e.addFx ({ "VST3: ReaEQ (Cockos)", "" }, 99);
     shot ("octopus_long_chain");
+
+    // v1.18.145 : bibliothèque commune des presets (effacer, revenir en arrière dans REAPER, fichier abîmé), attributions STOMP
+    {
+        const auto lib = File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile (nhd::folderName()).getChildFile ("Octopus").getChildFile ("banks.octobank");
+        auto wait = [] (int ms) { for (int i = 0; i < ms / 40; ++i) MessageManager::getInstance()->runDispatchLoopUntil (40); };
+        wait (1500);
+        MemoryBlock before;
+        {
+            OctopusProcessor a; auto& ea = a.getEngine(); ea.refreshNow(); wait (1500);
+            ea.save (60); ea.save (61); wait (1500);
+            a.getStateInformation (before);
+            ea.save (62); ea.clear (61); wait (1500);
+            a.setStateInformation (before.getData(), (int) before.getSize());
+            check (ea.preset (62).saved && ! ea.preset (61).saved, "état d'avant rendu par REAPER : le preset enregistré depuis reste, l'effacé reste effacé");
+            ea.load (60); ea.setMode (OctopusEngine::stompMode);
+            const auto g = ea.chain().getReference (ea.blocks()[3]).guid;
+            ea.clearAssign (1); ea.toggleAssign (1, g);
+            ea.load (62); ea.load (60);
+            check (ea.preset (60).stomp[1].size() == 1 && ea.preset (60).stomp[1][0] == 3, "attribution STOMP gardée avec le preset sans SAVE");
+        }
+        {
+            OctopusProcessor b; b.getEngine().refreshNow(); wait (1500);
+            check (b.getEngine().preset (62).saved && ! b.getEngine().preset (61).saved && b.getEngine().preset (60).stomp[1].size() == 1, "nouvelle session : preset effacé toujours effacé");
+        }
+        {
+            MemoryBlock good; lib.loadFileAsData (good);
+            lib.replaceWithText ("abime");
+            OctopusProcessor c; c.getEngine().refreshNow(); wait (3000);
+            check (lib.loadFileAsString() == "abime", "bibliothèque illisible : pas remplacée tout de suite");
+            lib.replaceWithData (good.getData(), good.getSize()); wait (2000);
+            check (c.getEngine().preset (62).saved, "bibliothèque redevenue lisible : presets repris");
+            const int copies = lib.getSiblingFile ("Backups").getNumberOfChildFiles (File::findFiles, "*before import*");
+            check (c.backupBanks ("before import") && lib.getSiblingFile ("Backups").getNumberOfChildFiles (File::findFiles, "*before import*") >= jmax (1, copies), "copie des presets avant un import");
+        }
+    }
 
     edp.reset();
     std::printf ("%s\n", failures == 0 ? "TOUS LES TESTS OK" : (String (failures) + " ECHEC(S)").toRawUTF8());

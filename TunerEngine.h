@@ -49,48 +49,97 @@ struct Biquad
 };
 
 //==============================================================================
-class FFT
+// Autocorrélation d'une trame réelle par FFT (bourrage de zéros). v1.18.145 : signal et spectre réels, donc une FFT
+// complexe deux fois plus courte dans chaque sens, et des facteurs rangés dans l'ordre où ils servent : même résultat
+// que l'ancienne FFT complète, environ quatre fois moins de calcul.
+class Autocorr
 {
 public:
-    void init (int n)
+    void init (int n)                                    // n : taille avec les zéros (puissance de 2)
     {
         if (n == size) return;
-        size = n; levels = 0;
-        while ((1 << levels) < n) ++levels;
-        rev.assign ((size_t) n, 0);
-        for (int i = 0; i < n; ++i)
+        size = n; half = n / 2;
+        int levels = 0;
+        while ((1 << levels) < half) ++levels;
+        rev.assign ((size_t) half, 0);
+        for (int i = 0; i < half; ++i)
         {
             int r = 0;
             for (int b = 0; b < levels; ++b) r |= ((i >> b) & 1) << (levels - 1 - b);
             rev[(size_t) i] = r;
         }
-        tw.resize ((size_t) n / 2);
-        for (int i = 0; i < n / 2; ++i) tw[(size_t) i] = std::polar (1.0, -kTwoPi * i / n);
+        tc.clear(); ts.clear();
+        for (int len = 4; len <= half; len <<= 1)        // facteurs de chaque étage, à la suite
+            for (int k = 0; k < len / 2; ++k) { tc.push_back (std::cos (kTwoPi * k / len)); ts.push_back (std::sin (kTwoPi * k / len)); }
+        uc.resize ((size_t) half + 1); us.resize ((size_t) half + 1);
+        for (int k = 0; k <= half; ++k) { uc[(size_t) k] = std::cos (kTwoPi * k / n); us[(size_t) k] = std::sin (kTwoPi * k / n); }
+        re.resize ((size_t) half); im.resize ((size_t) half); pw.resize ((size_t) half + 1);
     }
-    void run (std::vector<std::complex<double>>& a, bool inverse) const
+
+    // r[k], k = 0 .. count - 1 (count <= size)
+    void run (const double* x, int N, double* r, int count)
     {
-        const int n = size;
-        for (int i = 0; i < n; ++i) if (i < rev[(size_t) i]) std::swap (a[(size_t) i], a[(size_t) rev[(size_t) i]]);
-        for (int len = 2; len <= n; len <<= 1)
+        for (int i = 0; i < half; ++i)
         {
-            const int half = len >> 1, step = n / len;
-            for (int i = 0; i < n; i += len)
-                for (int j = 0; j < half; ++j)
-                {
-                    std::complex<double> w = tw[(size_t) (j * step)];
-                    if (inverse) w = std::conj (w);
-                    const auto u = a[(size_t) (i + j)], v = a[(size_t) (i + j + half)] * w;
-                    a[(size_t) (i + j)] = u + v;
-                    a[(size_t) (i + j + half)] = u - v;
-                }
+            const int a = 2 * i, b = a + 1, d = rev[(size_t) i];
+            re[(size_t) d] = a < N ? x[a] : 0.0;
+            im[(size_t) d] = b < N ? x[b] : 0.0;
         }
-        if (inverse) for (auto& x : a) x /= (double) n;
+        transform();
+        // spectre du signal réel -> puissance
+        for (int k = 0; k <= half; ++k)
+        {
+            const int a = k == half ? 0 : k, b = k == 0 ? 0 : half - k;
+            const double er = 0.5 * (re[(size_t) a] + re[(size_t) b]), ei = 0.5 * (im[(size_t) a] - im[(size_t) b]);
+            const double dr = 0.5 * (im[(size_t) a] + im[(size_t) b]), di = 0.5 * (re[(size_t) b] - re[(size_t) a]);
+            const double c = uc[(size_t) k], s = us[(size_t) k];                    // e^(-i 2 pi k / n) = c - i s
+            const double xr = er + dr * c + di * s, xi = ei + di * c - dr * s;
+            pw[(size_t) k] = xr * xr + xi * xi;
+        }
+        // transformée inverse d'un spectre réel et pair : même FFT, spectre conjugué
+        const double g = 1.0 / (double) half;
+        for (int k = 0; k < half; ++k)
+        {
+            const double p = pw[(size_t) k], q = pw[(size_t) (half - k)];
+            const double e = 0.5 * (p + q), o = 0.5 * (p - q);
+            const double c = uc[(size_t) k], s = us[(size_t) k];
+            const int d = rev[(size_t) k];
+            re[(size_t) d] = g * (e - o * s);
+            im[(size_t) d] = -g * (o * c);
+        }
+        transform();
+        for (int i = 0; i < count; ++i) r[i] = (i & 1) ? -im[(size_t) (i >> 1)] : re[(size_t) (i >> 1)];
     }
     int size = 0;
 private:
-    int levels = 0;
+    void transform()                                      // FFT directe sur place, entrée déjà en ordre inversé
+    {
+        double* a = re.data(); double* b = im.data();
+        for (int i = 0; i + 1 < half; i += 2)
+        {
+            const double ur = a[i], ui = b[i], vr = a[i + 1], vi = b[i + 1];
+            a[i] = ur + vr; b[i] = ui + vi; a[i + 1] = ur - vr; b[i + 1] = ui - vi;
+        }
+        const double* c = tc.data(); const double* s = ts.data();
+        for (int len = 4; len <= half; len <<= 1)
+        {
+            const int h = len / 2;
+            for (int i = 0; i < half; i += len)
+            {
+                double* ar = a + i; double* ai = b + i; double* br = ar + h; double* bi = ai + h;
+                for (int k = 0; k < h; ++k)
+                {
+                    const double vr = br[k] * c[k] + bi[k] * s[k], vi = bi[k] * c[k] - br[k] * s[k];
+                    br[k] = ar[k] - vr; bi[k] = ai[k] - vi;
+                    ar[k] += vr; ai[k] += vi;
+                }
+            }
+            c += h; s += h;
+        }
+    }
+    int half = 0;
     std::vector<int> rev;
-    std::vector<std::complex<double>> tw;
+    std::vector<double> tc, ts, uc, us, re, im, pw;
 };
 
 //==============================================================================
@@ -247,7 +296,7 @@ public:
         zHop = std::max (1, (int) std::round (fs / 400.0));
         monoHop = std::max (1, (int) std::round (fs * 0.02));
         polyHop = std::max (1, (int) std::round (fs * 0.04));
-        fftLong.init (8192); fftShort.init (2048);
+        acLong.init (8192); acShort.init (2048);
         resetMonoLocked();
         cfgDirty = true;
         prepared = true;
@@ -268,6 +317,10 @@ public:
 
     double getDecimatedRate() const { return fs; }
 
+    // v1.18.145 : ce qui est affiché décide de ce qui est calculé. 0 = petit accordeur de l'en-tête (note jouée, 25 mesures
+    // par seconde), 1 = écran MONO / STROBE (50 par seconde), 2 = écran POLY (en plus, une mesure par corde)
+    void setDetail (int d) { detail.store (d); }
+
     Snapshot getSnapshot() const
     {
         std::lock_guard<std::mutex> lk (snapMutex);
@@ -279,6 +332,19 @@ public:
     {
         if (! prepared) return;
         applyConfigIfNeeded();
+        if (const int d = detail.load(); d != level)
+        {
+            if (d >= 2 && level < 2)                      // les cordes n'étaient pas suivies : on repart de zéro
+                for (int s = 0; s < numStrings; ++s)
+                {
+                    Str& st = str[s];
+                    st.dem.reset(); st.hist.clear();
+                    st.configTime = (double) written / fs; st.onset = st.lastHeard = -1e9;
+                    st.amp = 0; st.measured = st.activeNow = false;
+                    for (auto& a : st.ampLog) a = 0;
+                }
+            level = d;
+        }
         for (int i = 0; i < n; ++i)
         {
             double v = x[i];
@@ -382,18 +448,19 @@ private:
         // démodulateurs
         const auto zm = monoDem.process (x);
         std::complex<double> zs[kMaxStrings];
-        for (int s = 0; s < numStrings; ++s) zs[s] = str[s].dem.process (x);
+        const int followed = level >= 2 ? numStrings : 0;
+        for (int s = 0; s < followed; ++s) zs[s] = str[s].dem.process (x);
 
         if (++zCounter >= zHop)
         {
             zCounter = 0;
             if (monoMidi >= 0) monoHist.push (now, zm);
-            for (int s = 0; s < numStrings; ++s) str[s].hist.push (now, zs[s]);
+            for (int s = 0; s < followed; ++s) str[s].hist.push (now, zs[s]);
             levelHist[levelIdx] = rmsRecent (std::max (8, (int) (fs * 0.03)));
             levelIdx = (levelIdx + 1) % kLevelHist;
         }
 
-        if (++monoCounter >= monoHop) { monoCounter = 0; analyseMono (now); }
+        if (++monoCounter >= (level == 0 ? 2 * monoHop : monoHop)) { monoCounter = 0; analyseMono (now); }
         if (++polyCounter >= polyHop) { polyCounter = 0; analysePoly (now); publish (now); }
     }
 
@@ -424,26 +491,21 @@ private:
     // McLeod Pitch Method. Retourne fréquence (0 si rien) et clarté (0..1).
     struct Pitch { double hz = 0, clarity = 0, tau = 0; };
 
-    Pitch mpm (const std::vector<double>& x, const FFT& fft, double minHz, double maxHz)
+    Pitch mpm (const std::vector<double>& x, Autocorr& ac, double minHz, double maxHz)
     {
         const int N = (int) x.size();
-        const int M = fft.size;
-        buf.assign ((size_t) M, {});
-        for (int i = 0; i < N; ++i) buf[(size_t) i] = x[(size_t) i];
-        fft.run (buf, false);
-        for (auto& c : buf) c = std::norm (c);
-        fft.run (buf, true);
-
         const int maxLag = std::min (N / 2, (int) (fs / minHz) + 2);
         const int minLag = std::max (2, (int) (fs / maxHz));
         nsdf.assign ((size_t) maxLag + 2, 0.0);
         double m = 0;
         for (int i = 0; i < N; ++i) m += 2.0 * x[(size_t) i] * x[(size_t) i];
         if (m < 1e-14) return {};
+        corr.resize ((size_t) maxLag + 2);
+        ac.run (x.data(), N, corr.data(), std::min (maxLag + 2, ac.size));
         for (int tau = 0; tau <= maxLag + 1 && tau < N; ++tau)
         {
             if (tau > 0) m -= x[(size_t) (tau - 1)] * x[(size_t) (tau - 1)] + x[(size_t) (N - tau)] * x[(size_t) (N - tau)];
-            nsdf[(size_t) tau] = m > 1e-14 ? 2.0 * buf[(size_t) tau].real() / m : 0.0;
+            nsdf[(size_t) tau] = m > 1e-14 ? 2.0 * corr[(size_t) tau] / m : 0.0;
         }
         // maxima "clés" (un par zone positive après le premier passage négatif)
         keys.clear();
@@ -477,39 +539,55 @@ private:
         return p;
     }
 
-    // Puissance d'une composante (DFT pondérée Hann) à la fréquence f sur la trame x (oscillateur récursif).
-    double bandPower (const std::vector<double>& x, double f)
+    // Trame longue pondérée (Hann), préparée une fois par analyse : bandPower s'en sert pour toutes ses fréquences.
+    void windowFrame()
     {
-        const int N = (int) x.size();
+        const int N = (int) frL.size();
         if ((int) hann.size() != N)
         {
             hann.resize ((size_t) N);
             for (int i = 0; i < N; ++i) hann[(size_t) i] = 0.5 - 0.5 * std::cos (kTwoPi * i / (N - 1));
         }
-        const std::complex<double> rot = std::polar (1.0, -kTwoPi * f / fs);
-        std::complex<double> osc (1.0, 0.0), acc;
-        for (int i = 0; i < N; ++i)
-        {
-            acc += (x[(size_t) i] * hann[(size_t) i]) * osc;
-            osc *= rot;
-            if ((i & 1023) == 1023) osc /= std::abs (osc);
-        }
-        return std::norm (acc);
+        frW.resize ((size_t) N);
+        for (int i = 0; i < N; ++i) frW[(size_t) i] = frL[(size_t) i] * hann[(size_t) i];
+    }
+
+    // Puissance d'une composante (DFT) à la fréquence f sur la trame pondérée. Quatre oscillateurs décalés d'un
+    // échantillon avancent ensemble : même somme qu'un seul, sans attendre le résultat précédent à chaque pas.
+    double bandPower (double f) const
+    {
+        const int N = (int) frW.size();
+        const double w = -kTwoPi * f / fs;
+        double cr[4], ci[4], sr[4] {}, si[4] {};
+        for (int k = 0; k < 4; ++k) { cr[k] = std::cos (w * k); ci[k] = std::sin (w * k); }
+        const double rr = std::cos (4.0 * w), ri = std::sin (4.0 * w);
+        const double* x = frW.data();
+        int i = 0;
+        for (; i + 3 < N; i += 4)
+            for (int k = 0; k < 4; ++k)
+            {
+                const double v = x[i + k], a = cr[k], b = ci[k];
+                sr[k] += v * a; si[k] += v * b;
+                cr[k] = a * rr - b * ri; ci[k] = a * ri + b * rr;
+            }
+        for (int k = 0; i < N; ++i, ++k) { sr[0] += x[i] * cr[k]; si[0] += x[i] * ci[k]; }
+        const double re = sr[0] + sr[1] + sr[2] + sr[3], im = si[0] + si[1] + si[2] + si[3];
+        return re * re + im * im;
     }
 
     // Vrai si f/2 est la vraie fondamentale (énergie présente sur les partiels impairs de f/2).
-    bool subOctaveIsReal (const std::vector<double>& x, double f)
+    bool subOctaveIsReal (double f) const
     {
         const double h = 0.5 * f;
         if (h < 14.0) return false;
-        const int N = (int) x.size();
+        const int N = (int) frW.size();
         if (N / fs < 3.5 / h) return false;   // fenêtre trop courte pour juger
         double odd = 0, even = 0;
         for (int k = 1; k <= 6; ++k)
         {
             if (k * h > 0.45 * fs) break;
             double best = 0;   // petite recherche locale (+/- 30 cents) pour l'inharmonicité / le désaccord
-            for (int d = -1; d <= 1; ++d) best = std::max (best, bandPower (x, k * h * std::pow (2.0, d * 30.0 / 1200.0)));
+            for (int d = -1; d <= 1; ++d) best = std::max (best, bandPower (k * h * std::pow (2.0, d * 30.0 / 1200.0)));
             (k % 2 ? odd : even) += best;
         }
         return even > 0 && odd > 0.12 * even;
@@ -527,10 +605,10 @@ private:
         }
 
         frame (1024, frS);
-        const Pitch ps = mpm (frS, fftShort, 70.0, 1600.0);
+        const Pitch ps = mpm (frS, acShort, 70.0, 1600.0);
         Pitch pl;
         const int longN = (int) std::min<int64_t> (4096, written);
-        if (longN >= 2048) { frame (longN, frL); pl = mpm (frL, fftLong, 15.0, 400.0); }
+        if (longN >= 2048) { frame (longN, frL); pl = mpm (frL, acLong, 15.0, 400.0); }
 
         double f = 0, clar = 0;
         if (pl.clarity >= 0.75 && pl.hz < 100.0)                         { f = pl.hz; clar = pl.clarity; }
@@ -547,7 +625,7 @@ private:
 
         if (f <= 0) { if (now - monoLastActive > 0.25) { monoActiveFlag = false; monoStableSince = 1e9; } return; }
 
-        if (longN >= 2048 && subOctaveIsReal (frL, f)) f *= 0.5;
+        if (longN >= 2048) { windowFrame(); if (subOctaveIsReal (f)) f *= 0.5; }
 
         coarseHz = f; coarseClarity = clar;
         monoLastActive = now;
@@ -558,7 +636,7 @@ private:
         else
         {
             if (cand == candMidi) ++candCount; else { candMidi = cand; candCount = 1; }
-            if (monoMidi < 0 || candCount >= 3) startMonoNote (cand, now);
+            if (monoMidi < 0 || candCount >= (level == 0 ? 2 : 3)) startMonoNote (cand, now);
         }
 
         // relance de l'attaque (corde repincée) : on oublie l'historique de phase
@@ -575,9 +653,9 @@ private:
         monoMidi = midi; candMidi = -1; candCount = 0;
         const double fn = midiToHz (midi, ref);
         int k = 1;
-        if (frL.size() >= 2048)
+        if (frW.size() >= 2048)
         {
-            const double p1 = bandPower (frL, fn), p2 = (2 * fn < 0.45 * fs) ? bandPower (frL, 2 * fn) : 0.0;
+            const double p1 = bandPower (fn), p2 = (2 * fn < 0.45 * fs) ? bandPower (2 * fn) : 0.0;
             if (p1 < 0.03 * p2) k = 2;   // fondamentale très faible (-15 dB) : on mesure l'octave
         }
         monoPartial = k;
@@ -615,6 +693,7 @@ private:
     void analysePoly (double now)
     {
         computeMonoFine (now);
+        if (level < 2) { maxAmpPoly = 0; return; }
 
         double maxAmp = 0;
         for (int s = 0; s < numStrings; ++s)
@@ -707,6 +786,8 @@ private:
     double pendingRef = 440.0, ref = 440.0;
     std::vector<int> pendingTuning, tuning;
     bool cfgDirty = true, prepared = false;
+    std::atomic<int> detail { 2 };
+    int level = 2;
 
     // chaîne d'entrée
     double fsIn = 44100, fs = 11025;
@@ -722,9 +803,8 @@ private:
     double inputRms = 0;
 
     // mono
-    FFT fftLong, fftShort;
-    std::vector<std::complex<double>> buf;
-    std::vector<double> nsdf, frS, frL, hann;
+    Autocorr acLong, acShort;
+    std::vector<double> nsdf, corr, frS, frL, frW, hann;
     std::vector<int> keys;
     Demod monoDem; PhaseHistory monoHist;
     int monoMidi = -1, candMidi = -1, candCount = 0, monoPartial = 1;

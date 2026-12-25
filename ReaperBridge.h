@@ -1,5 +1,6 @@
 #pragma once
 #include <set>
+#include <map>
 #include <functional>
 #include "ChainHost.h"
 
@@ -133,6 +134,16 @@ private:
     void* slotTrack (int k);
     int  markerIndex (void* tr);
     int  sendIndex (void* dest);
+    // v1.18.145 : beaucoup moins de questions à REAPER au repos. Ce qui a été trouvé est gardé et seulement vérifié ;
+    // les parcours complets (toutes les pistes, tous les effets) ne se font qu'après un changement, ou de temps en temps
+    static double nowMs() { return juce::Time::getMillisecondCounterHiRes(); }
+    struct SelfMemo { void* track = nullptr; int count = -1, raw = -1, flag = 0; juce::String guid; double ms = -1.0e9; } selfMemo;
+    std::map<juce::String, juce::String> fxNames;       // nom d'origine d'un effet, par identifiant
+    double fxNamesMs = -1.0e9;
+    struct ScanMemo { int count = -1; double ms = -1.0e9; } slotScan, midiScan;
+    bool scanFresh (const ScanMemo& m, int count) const { return m.count == count && nowMs() - m.ms < 1000.0; }
+    double mixSeen[7] {}; int mixSlot = -2; double mixMs = -1.0e9;
+    struct FolderMemo { double home = 0, midi = 0, ms = -1.0e9; int count = -1; } folderSeen;
     void relocate();                                    // retrouve « soi » (Octopus ou le repère) après un changement de chaîne
     void setSlotOpen (void* tr, bool open);
 

@@ -205,6 +205,14 @@ namespace wiga
         SetWindowTextW (h, want);
         return true;
     }
+
+    bool nativeWindowVisible (void* nativeHandle)
+    {
+        auto h = (HWND) nativeHandle;
+        if (h == nullptr || ! IsWindow (h)) return true;
+        auto root = GetAncestor (h, GA_ROOT);
+        return IsWindowVisible (h) && ! (root != nullptr && IsIconic (root));      // IsWindowVisible : toutes les fenêtres parentes aussi
+    }
 }
 
 #elif defined (__APPLE__)
@@ -228,5 +236,6 @@ namespace wiga
     bool WindowMinSize::hostMaximized() const { return false; }
     bool WindowMinSize::hostAvailableSize (int&, int&) const { return false; }
     bool setNativeWindowTitle (void*, const char*) { return false; }
+    bool nativeWindowVisible (void*) { return true; }
 }
 #endif

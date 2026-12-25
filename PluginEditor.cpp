@@ -38,52 +38,107 @@ namespace
     constexpr float kMoreArrowY = 548.0f;                                                  // flèche bleue « encore des rangées » (maquette)
     const Rectangle<float> kOverlay (0.0f, kHeaderH, kSW, kSH - kHeaderH);
 
-    Image loadPng (const void* d, int n) { return ImageFileFormat::loadFrom (d, (size_t) n).convertedToFormat (Image::ARGB); }
+    // images en mémoire ordinaire (rendu logiciel) : rien n'est envoyé à la carte graphique
+    Image loadPng (const void* d, int n) { return SoftwareImageType().convert (ImageFileFormat::loadFrom (d, (size_t) n).convertedToFormat (Image::ARGB)); }
 
-    // redimensionne une fois (par le timer, jamais dans paint), puis garde en cache tant que la taille ne change pas
-    Image crispRescale (Image im, int w, int h);
-    struct ScaledCache
+    // une réduction par 2 (moyenne de 4 pixels prémultipliés : bords propres)
+    Image halved (const Image& im)
     {
-        Image src, img; float scale = -1.0f, ppu = kAsset;      // ppu : pixels par unité de l'image d'origine
-        void prepare (float s)
+        const int nw = im.getWidth() / 2, nh = im.getHeight() / 2;
+        Image half (Image::ARGB, nw, nh, true, SoftwareImageType());
+        const Image::BitmapData sd (im, Image::BitmapData::readOnly);
+        Image::BitmapData dd (half, Image::BitmapData::writeOnly);
+        for (int y = 0; y < nh; ++y)
         {
-            if (std::abs (s - scale) <= 1.0e-4f && img.isValid()) return;
-            scale = s;
-            const float k = s / ppu;
-            const int w = jmax (1, roundToInt ((float) src.getWidth() * k)), h = jmax (1, roundToInt ((float) src.getHeight() * k));
-            img = crispRescale (src, w, h);                    // v1.18.125 : réductions par moitiés (rendu livré en 2,65x)
+            const auto* a = sd.getLinePointer (y * 2); const auto* b = sd.getLinePointer (y * 2 + 1);
+            auto* q = dd.getLinePointer (y);
+            for (int x = 0; x < nw; ++x, a += 8, b += 8, q += 4)
+                for (int c = 0; c < 4; ++c) q[c] = (uint8) ((a[c] + a[c + 4] + b[c] + b[c + 4] + 2) / 4);
         }
-        const Image& get() const { return img.isValid() ? img : src; }
-        float pixelsPerUnit() const { return img.isValid() ? scale : ppu; }
-    };
+        return half;
+    }
 
-    // réduction nette d'une grande image : divisions par 2 successives (moyenne de 4 pixels), puis dernier pas en haute qualité
+    // réduction nette d'une grande image : divisions par 2 successives, puis dernier pas en haute qualité
     Image crispRescale (Image im, int w, int h)
     {
         if (! im.isValid() || w <= 0 || h <= 0) return {};
-        im = im.convertedToFormat (Image::ARGB);
-        while (im.getWidth() >= w * 2 && im.getHeight() >= h * 2)
-        {
-            const int nw = im.getWidth() / 2, nh = im.getHeight() / 2;
-            Image half (Image::ARGB, nw, nh, true);
-            const Image::BitmapData sd (im, Image::BitmapData::readOnly);
-            Image::BitmapData dd (half, Image::BitmapData::writeOnly);
-            for (int y = 0; y < nh; ++y)
-                for (int x = 0; x < nw; ++x)
-                {
-                    int acc[4] = { 0, 0, 0, 0 };       // pixels prémultipliés : la moyenne garde des bords propres
-                    for (int k = 0; k < 4; ++k)
-                    {
-                        const auto* p = sd.getPixelPointer (x * 2 + (k & 1), y * 2 + (k >> 1));
-                        for (int c = 0; c < 4; ++c) acc[c] += p[c];
-                    }
-                    auto* q = dd.getPixelPointer (x, y);
-                    for (int c = 0; c < 4; ++c) q[c] = (uint8) ((acc[c] + 2) / 4);
-                }
-            im = half;
-        }
+        while (im.getWidth() >= w * 2 && im.getHeight() >= h * 2) im = halved (im);
         return im.getWidth() == w && im.getHeight() == h ? im : im.rescaled (w, h, Graphics::highResamplingQuality);
     }
+
+    // v1.18.145 : images et polices communes à toutes les fenêtres d'Octopus, gardées tant qu'un Octopus est chargé.
+    // Avant, chaque ouverture de fenêtre décodait de nouveau le boîtier (3310 x 2476) et en gardait 33 Mo. La version à
+    // moitié donne exactement le même résultat pour toutes les tailles usuelles ; l'original n'est relu que pour un
+    // affichage plus grand que cette moitié (écran à 150 % ou plus).
+    struct Shared
+    {
+        enum { background, fsOff, fsOn, logo, numPics };
+        Typeface::Ptr medium, bold, regular, mono;
+        Shared()
+        {
+            auto tf = [] (const void* d, int n) { return Typeface::createSystemTypefaceFor (d, (size_t) n); };
+            medium  = tf (BinaryData::PoppinsMedium_ttf, BinaryData::PoppinsMedium_ttfSize);
+            bold    = tf (BinaryData::PoppinsBold_ttf, BinaryData::PoppinsBold_ttfSize);
+            regular = tf (BinaryData::PoppinsRegular_ttf, BinaryData::PoppinsRegular_ttfSize);
+            mono    = tf (BinaryData::IBMPlexMonoSemiBold_ttf, BinaryData::IBMPlexMonoSemiBold_ttfSize);
+        }
+        static std::shared_ptr<Shared> get()
+        {
+            static std::weak_ptr<Shared> live;
+            auto p = live.lock();
+            if (p == nullptr) { p = std::make_shared<Shared>(); live = p; }
+            return p;
+        }
+        Image original (int which) const
+        {
+            switch (which)
+            {
+                case background: return loadPng (BinaryData::background_png, BinaryData::background_pngSize);
+                case fsOff:      return loadPng (BinaryData::fs_off_png, BinaryData::fs_off_pngSize);
+                case fsOn:       return loadPng (BinaryData::fs_on_png, BinaryData::fs_on_pngSize);
+                default:         return loadPng (BinaryData::logo_octopus_blanc_png, BinaryData::logo_octopus_blanc_pngSize);
+            }
+        }
+        const Image& half (int which) { auto& h = halves[which]; if (! h.isValid()) prime (which); return h; }
+        int width (int which)  { half (which); return fullW[which]; }
+        int height (int which) { half (which); return fullH[which]; }
+        Image scaled (int which, int w, int h)                       // les dernières tailles demandées restent prêtes
+        {
+            for (size_t i = 0; i < done.size(); ++i)
+                if (done[i].which == which && done[i].im.getWidth() == w && done[i].im.getHeight() == h)
+                {
+                    auto d = done[i]; done.erase (done.begin() + (long) i); done.push_back (d);
+                    return d.im;
+                }
+            half (which);
+            const bool fromHalf = fullW[which] >= w * 2 && fullH[which] >= h * 2;
+            Image im = crispRescale (fromHalf ? halves[which] : original (which), w, h);
+            done.push_back ({ which, im });
+            int same = 0;                                            // deux tailles gardées par image (deux fenêtres)
+            for (int i = (int) done.size(); --i >= 0;) if (done[(size_t) i].which == which && ++same > 2) done.erase (done.begin() + i);
+            return im;
+        }
+    private:
+        void prime (int which) { const auto o = original (which); fullW[which] = o.getWidth(); fullH[which] = o.getHeight(); halves[which] = halved (o); }
+        struct Done { int which; Image im; };
+        std::vector<Done> done;
+        Image halves[numPics];
+        int fullW[numPics] {}, fullH[numPics] {};
+    };
+
+    // image de la façade à la taille exacte de la fenêtre (préparée par le timer, jamais dans paint)
+    struct ScaledCache
+    {
+        int which = 0; Image img; float scale = -1.0f;
+        void prepare (Shared& sh, float s)
+        {
+            if (std::abs (s - scale) <= 1.0e-4f && img.isValid()) return;
+            scale = s;
+            const float k = s / L::kAssetPx;                         // v1.18.125 : boîtier livré en 3310 x 2476
+            img = sh.scaled (which, jmax (1, roundToInt ((float) sh.width (which) * k)), jmax (1, roundToInt ((float) sh.height (which) * k)));
+        }
+        const Image& get (Shared& sh) const { return img.isValid() ? img : sh.half (which); }
+    };
 
     String fsLetter (int f) { return String::charToString ((juce_wchar) ('A' + f)); }
 
@@ -117,15 +172,9 @@ public:
 
     explicit PedalView (OctopusProcessor& p) : proc (p), eng (p.getEngine())
     {
-        bg.src    = loadPng (BinaryData::background_png, BinaryData::background_pngSize);
-        fsOff.src = loadPng (BinaryData::fs_off_png, BinaryData::fs_off_pngSize);
-        fsOn.src  = loadPng (BinaryData::fs_on_png, BinaryData::fs_on_pngSize);
-        bg.ppu = fsOff.ppu = fsOn.ppu = L::kAssetPx;           // v1.18.125 : boîtier livré en 3310 x 2476
-        logoSrc   = loadPng (BinaryData::logo_octopus_blanc_png, BinaryData::logo_octopus_blanc_pngSize);
-        tfMedium  = Typeface::createSystemTypefaceFor (BinaryData::PoppinsMedium_ttf, BinaryData::PoppinsMedium_ttfSize);
-        tfBold    = Typeface::createSystemTypefaceFor (BinaryData::PoppinsBold_ttf, BinaryData::PoppinsBold_ttfSize);
-        tfRegular = Typeface::createSystemTypefaceFor (BinaryData::PoppinsRegular_ttf, BinaryData::PoppinsRegular_ttfSize);
-        tfMono    = Typeface::createSystemTypefaceFor (BinaryData::IBMPlexMonoSemiBold_ttf, BinaryData::IBMPlexMonoSemiBold_ttfSize);
+        proc.sharedUi = shared;                                 // gardées pour la prochaine ouverture de la fenêtre
+        bg.which = Shared::background; fsOff.which = Shared::fsOff; fsOn.which = Shared::fsOn;
+        tfMedium = shared->medium; tfBold = shared->bold; tfRegular = shared->regular; tfMono = shared->mono;
         menuLnf.f = menuFonts();
         setLookAndFeel (&menuLnf);                                  // menus des champs de texte (copier / coller) aussi
         for (auto& l : ledLevel) l = 0.0f;
@@ -175,7 +224,7 @@ public:
         startTimerHz (30);
     }
 
-    ~PedalView() override { PopupMenu::dismissAllActiveMenus(); setLookAndFeel (nullptr); stopTimer(); proc.setMiniTuner (false); OctoSettings::flush(); }
+    ~PedalView() override { PopupMenu::dismissAllActiveMenus(); setLookAndFeel (nullptr); stopTimer(); if (windowSeen) proc.setMiniTuner (false); OctoSettings::flush(); }
 
     // ------------------------------------------------------------ public (outil de rendu, éditeur)
     void openBrowser (int blockPos)
@@ -237,7 +286,7 @@ public:
 
     void initCaches()
     {
-        dispScale = physScale();
+        dispScale = seenScale > 0.0f ? seenScale : physScale();
         approxScale = (float) Component::getApproximateScaleFactorForComponent (this);
         resizeSettle = 0;
         rebuildCaches();
@@ -248,8 +297,17 @@ public:
     {
         lastPaintMs = Time::getMillisecondCounterHiRes();
         repaintAskedMs = 0.0;
-        g.fillAll (Colours::black);
-        g.drawImage (bg.get(), getLocalBounds().toFloat());
+        seenScale = g.getInternalContext().getPhysicalPixelScaleFactor();       // relevé seulement : le timer refait les images si elle change
+        // v1.18.145 : seulement ce qui touche la zone demandée. La plupart des redessins (accordeur, réglages, grille) sont
+        // entièrement dans l'écran : le boîtier, les footswitchs et leurs halos ne sont alors pas recalculés pour rien
+        if (r (L::glass).getSmallestIntegerContainer().contains (g.getClipBounds())) { drawScreen (g); return; }
+        const auto near = [&] (Rectangle<float> units, float margin) { return g.clipRegionIntersects (r (units.expanded (margin)).getSmallestIntegerContainer()); };
+        {
+            Graphics::ScopedSaveState ss (g);
+            g.excludeClipRegion (r (L::glass).getSmallestIntegerContainer().reduced (3));       // l'écran, opaque, est dessiné juste après
+            g.fillAll (Colours::black);
+            g.drawImage (bg.get (*shared), getLocalBounds().toFloat());
+        }
         if (L::drawLogo && logoImg.isValid())             // logo OCTOPUS à sa taille exacte, calé sur la grille des pixels : net
         {
             const auto lr = r (Rectangle<float> (L::logoRight - L::logoW - L::logoPad, L::logoCy - L::logoH * 0.5f - L::logoPad,
@@ -265,11 +323,12 @@ public:
         for (int f = 0; f < 4; ++f)
         {
             const auto fr = r (L::fsSpriteRect (f));            // v1.18.125 : footswitch du rendu livré, à sa place exacte
-            if (L::drawFsSprite) g.drawImage (fsOff.get(), fr);
+            if (! near (L::fsSpriteRect (f).getUnion (glowRect (f)), 24.0f)) continue;
+            if (L::drawFsSprite) g.drawImage (fsOff.get (*shared), fr);
             if (L::drawFsSprite && ledLevel[f] > 0.003f)       // flanc de l'écrou tourné vers la LED
             {
                 g.setOpacity (jmin (1.0f, ledLevel[f]) * 0.35f * jmin (1.5f, (float) haloPc / 100.0f));   // reflet sur l'écrou, dosé par le glow commun
-                g.drawImage (fsOn.get(), fr);
+                g.drawImage (fsOn.get (*shared), fr);
                 g.setOpacity (1.0f);
             }
             if (pressedFs == f)             // comme Echoflex : le bouton s'assombrit tant qu'on appuie
@@ -284,7 +343,7 @@ public:
         }
 
         drawComboMark (g);
-        drawScreen (g);
+        if (near (L::glass, 2.0f)) drawScreen (g);
     }
 
     // sérigraphie des doubles appuis : trait fin entre deux footswitchs voisins, l'action au milieu (CHROMA, BANK +, CC 26...)
@@ -320,6 +379,7 @@ public:
     {
         for (int k = 0; k < OctopusEngine::kCombos; ++k)
         {
+            if (! g.clipRegionIntersects (r (comboRect (k).expanded (24.0f)).getSmallestIntegerContainer())) continue;
             const int key = OctopusEngine::keyOfCombo (k);
             const bool icon = key < 0;                              // entre B et C : toujours le symbole de l'accordeur
             const auto word = key < 0 && ! icon ? eng.comboLabel (k) : String();
@@ -367,10 +427,9 @@ public:
 private:
     OctopusProcessor& proc;
     OctopusEngine& eng;
+    std::shared_ptr<Shared> shared = Shared::get();
     ScaledCache bg, fsOff, fsOn;
-    Image logoSrc, logoImg;               // logo OCTOPUS : source pleine résolution, puis image à la taille exacte en pixels
-    Image glow[4];
-    Colour glowColour[4];
+    Image logoImg;                        // logo OCTOPUS à la taille exacte en pixels
     Typeface::Ptr tfMedium, tfBold, tfRegular;
     MenuStyle::MenuLnf menuLnf;                                    // apparence des menus clic droit
     MenuStyle::Fonts menuFonts() const { return { tfRegular, tfMedium, tfBold }; }
@@ -389,9 +448,10 @@ private:
     float s = 1.0f;
 
     // anti-gel v2
-    float dispScale = 1.0f, approxScale = 1.0f;
+    float dispScale = 1.0f, approxScale = 1.0f, seenScale = 0.0f;
     int resizeSettle = 0;
-    double lastPaintMs = 0.0, repaintAskedMs = 0.0, lastScaleCheckMs = 0.0;
+    double lastPaintMs = 0.0, repaintAskedMs = 0.0, lastScaleCheckMs = 0.0, lastVisibleCheckMs = 0.0;
+    bool windowSeen = true;               // fenêtre réellement à l'écran (ni réduite, ni onglet caché)
 
     // état affiché
     int drawnGen = -1;
@@ -596,50 +656,10 @@ private:
     {
         if (getWidth() <= 0) return;
         const float ps = s * dispScale;
-        for (auto* c : { &bg, &fsOff, &fsOn }) c->prepare (ps);
-        logoImg = crispRescale (logoSrc, roundToInt ((L::logoW + 2.0f * L::logoPad) * ps), roundToInt ((L::logoH + 2.0f * L::logoPad) * ps));
+        for (auto* c : { &bg, &fsOff, &fsOn }) c->prepare (*shared, ps);
+        logoImg = shared->scaled (Shared::logo, roundToInt ((L::logoW + 2.0f * L::logoPad) * ps), roundToInt ((L::logoH + 2.0f * L::logoPad) * ps));
         layoutEditors();
         askRepaint (getLocalBounds());
-    }
-
-    // La façade reçoit la lumière de la LED : fond x éclairement x couleur (le grain s'allume, les creux restent sombres),
-    // tache serrée + diffusion large et faible, très léger halo optique autour de la lentille. Calque avec alpha
-    // (seule la lumière ajoutée), affiché avec l'intensité de la LED.
-    void buildGlow (int f)
-    {
-        glowColour[f] = ledColour[f];
-        const auto& src = bg.get();
-        const float ppu = bg.pixelsPerUnit();
-        const auto gr = glowRect (f);
-        const int x0 = roundToInt (gr.getX() * ppu), y0 = roundToInt (gr.getY() * ppu);
-        const int w = roundToInt (gr.getWidth() * ppu), h = roundToInt (gr.getHeight() * ppu);
-        if (w <= 0 || h <= 0) return;
-        Image out (Image::ARGB, w, h, true);
-        const Image::BitmapData sd (src, Image::BitmapData::readOnly);
-        Image::BitmapData od (out, Image::BitmapData::writeOnly);
-        const auto c = ledPos (f);
-        const float cr = ledColour[f].getFloatRed(), cg = ledColour[f].getFloatGreen(), cb = ledColour[f].getFloatBlue();
-        for (int y = 0; y < h; ++y)
-            for (int x = 0; x < w; ++x)
-            {
-                const int sx = x0 + x, sy = y0 + y;
-                if (sx < 0 || sy < 0 || sx >= src.getWidth() || sy >= src.getHeight()) continue;
-                const float ux = (float) sx / ppu, uy = (float) sy / ppu;
-                const float d = std::hypot (ux - c.x, (uy - c.y) * 1.08f);
-                const float tight = 1.0f / std::pow (1.0f + (d / 13.0f) * (d / 13.0f), 1.5f);
-                const float wide = 0.20f * std::exp (-d / 36.0f);
-                const float win = jlimit (0.0f, 1.0f, (gr.getWidth() * 0.5f - 4.0f - d) / 22.0f);   // retombe à zéro avant le bord du calque
-                const float illum = (1.35f * tight + wide) * win * win;
-                const auto p = sd.getPixelColour (sx, sy);
-                const float lum = 0.25f + (p.getFloatRed() + p.getFloatGreen() + p.getFloatBlue()) / 3.0f;
-                const float halo = 0.10f * std::exp (-(d / 13.0f) * (d / 13.0f));
-                const float k = illum * lum * 1.9f + halo;
-                const float ar = jmin (1.0f, k * cr), ag = jmin (1.0f, k * cg), ab = jmin (1.0f, k * cb);
-                const float a = jmin (1.0f, jmax (ar, jmax (ag, ab)));
-                if (a < 0.002f) continue;
-                od.setPixelColour (x, y, Colour::fromFloatRGBA (ar / a, ag / a, ab / a, a));
-            }
-        glow[f] = out;
     }
 
     // ------------------------------------------------------------ lettre rétroéclairée A / B / C / D (à la place d'une LED)
@@ -1718,11 +1738,12 @@ private:
             askRepaint (screenPx());
         }
         if (proc.semitonesPreset() != drawnSemi) { drawnSemi = proc.semitonesPreset(); askRepaint (screenPx()); }
-        if (! tunerShown())
+        if (! tunerShown() && windowSeen)
         {
             const auto n = miniNote();
+            // v1.18.145 : note, couleur, estompage et nombre de chevrons : c'est tout ce qu'on voit (avant : chaque cent)
             const String sig = n.has ? n.letter + n.acc + (n.inTune ? "1" : "0") + String (roundToInt (n.alpha * 20.0f))
-                                         + (n.sounding ? (n.cents > 0.0f ? "u" : "d") + String (roundToInt (n.cents)) : String()) : String ("-");
+                                         + (n.sounding && ! n.inTune ? String (n.cents < 0.0f ? "u" : "d") + (std::abs (n.cents) >= 10.0f ? "2" : "1") : String()) : String ("-");
             if (sig != drawnChroma) { drawnChroma = sig; askRepaint (S (chromaRect().withLeft (chromaLeft())).expanded (S (8.0f)).toNearestInt()); }
         }
     }
@@ -1905,16 +1926,20 @@ private:
         if (tunerShown()) drawTuner (g);
         else
         {
-            drawHeader (g);
-            if (! eng.isReady())
-                drawNotReady (g);
-            else
+            const bool top  = g.clipRegionIntersects (S (Rectangle<float> (0.0f, 0.0f, kSW, kHeaderH)).getSmallestIntegerContainer());
+            const bool body = g.clipRegionIntersects (S (kOverlay).getSmallestIntegerContainer());
+            if (top) drawHeader (g);
+            if (body)
             {
-                drawGrid (g);
-                drawMoreArrows (g);                           // hors du découpage de la grille
-                drawFooter (g);
+                if (overlay != Overlay::none) drawOverlay (g);        // il couvre toute la grille : elle n'est plus dessinée dessous
+                else if (! eng.isReady()) drawNotReady (g);
+                else
+                {
+                    drawGrid (g);
+                    drawMoreArrows (g);                       // hors du découpage de la grille
+                    drawFooter (g);
+                }
             }
-            if (overlay != Overlay::none) drawOverlay (g);
             if (semiOpen) drawSemiDrum (g);
         }
 
@@ -1928,7 +1953,30 @@ private:
         g.setColour (kFaint.withAlpha (0.6f));
         g.fillRect (S (Rectangle<float> (0.0f, kHeaderH - 1.0f, kSW, 1.0f)));
 
-        // preset chargé : badge carré, de la couleur du footswitch de ce preset (BANKS > FOOTSWITCH COLOURS)
+        const auto hit = [&] (Rectangle<float> units) { return g.clipRegionIntersects (S (units).getSmallestIntegerContainer()); };
+        if (hit ({ 0.0f, 0.0f, headerNameRect().getRight() + 4.0f, kHeaderH })) drawHeaderName (g);
+        // séparateurs fins
+        for (float x : { hdr().sep1, hdr().sep2, hdr().sepS, hdr().sep3 })
+        {
+            g.setColour (Colour (0xff232933));
+            g.fillRect (S (Rectangle<float> (x, (kHeaderH - 34.0f) * 0.5f, 1.0f, 34.0f)));
+        }
+
+        // bank affichée : ‹ BANK 01 ›
+        if (hit ({ hdr().textX - 4.0f, 0.0f, 90.0f, kHeaderH }))
+        {
+            g.setFont (font (tfBold, 15.4f).withExtraKerningFactor (0.14f));        // même taille que PRESET / STOMP / SAVE / BANKS
+            g.setColour (kText);
+            g.drawText ("BANK " + String (eng.bank() + 1).paddedLeft ('0', 2), S (Rectangle<float> (hdr().textX, kHdrY, 82.0f, 36.0f)), Justification::centred);
+        }
+        for (auto& b : headerButtons()) if (hit (b.r.expanded (12.0f, 0.0f))) drawHeaderItem (g, b);
+        if (hit (chromaRect().withLeft (chromaLeft()).expanded (8.0f))) drawMiniChroma (g);
+    }
+
+    // preset chargé (badge, nom, EDITED) et ligne d'état
+    void drawHeaderName (Graphics& g)
+    {
+        // badge carré, de la couleur du footswitch de ce preset (BANKS > FOOTSWITCH COLOURS)
         const int cur = eng.current();
         const auto badge = S (badgeRect());
         const auto badgeCol = cur >= 0 ? Colour (eng.presetColour (cur)) : kScrPanel2;
@@ -1955,23 +2003,12 @@ private:
         const auto msg = eng.message();
         String sub = eng.trackName().isNotEmpty() ? eng.trackName() : eng.statusText();
         if (msg.isNotEmpty()) sub = msg;
-        g.setFont (font (tfRegular, 15.0f));
+        const auto subR = S (Rectangle<float> (kNameX, kHeaderH * 0.5f + 1.0f, headerNameRect().getWidth(), 20.0f));
+        // v1.18.145 : un message long est écrit un peu plus petit (75 % au moins) avant d'être coupé
+        const float wide = GlyphArrangement::getStringWidth (font (tfRegular, 15.0f), sub);
+        g.setFont (font (tfRegular, 15.0f * jlimit (0.75f, 1.0f, subR.getWidth() / jmax (1.0f, wide + 1.0f))));
         g.setColour (msg.isNotEmpty() ? kAccent : kDim);
-        g.drawText (sub, S (Rectangle<float> (kNameX, kHeaderH * 0.5f + 1.0f, headerNameRect().getWidth(), 20.0f)), Justification::centredLeft, true);
-
-        // séparateurs fins
-        for (float x : { hdr().sep1, hdr().sep2, hdr().sepS, hdr().sep3 })
-        {
-            g.setColour (Colour (0xff232933));
-            g.fillRect (S (Rectangle<float> (x, (kHeaderH - 34.0f) * 0.5f, 1.0f, 34.0f)));
-        }
-
-        // bank affichée : ‹ BANK 01 ›
-        g.setFont (font (tfBold, 15.4f).withExtraKerningFactor (0.14f));            // même taille que PRESET / STOMP / SAVE / BANKS
-        g.setColour (kText);
-        g.drawText ("BANK " + String (eng.bank() + 1).paddedLeft ('0', 2), S (Rectangle<float> (hdr().textX, kHdrY, 82.0f, 36.0f)), Justification::centred);
-        for (auto& b : headerButtons()) drawHeaderItem (g, b);
-        drawMiniChroma (g);
+        g.drawText (sub, subR, Justification::centredLeft, true);
     }
 
     // éléments de l'en-tête, sans cadre : flèches, onglets PRESET / STOMP (soulignés), SAVE / BANKS (icône + texte)
@@ -2961,6 +2998,7 @@ private:
         paramPage = jlimit (0, pages - 1, paramPage);
         params.clearQuick();
         String sig;
+        uint32 changed = 0;                                        // v1.18.145 : cellules à redessiner (bit 8 : tout le panneau)
         for (int k = 0; k < 8; ++k)
         {
             const int idx = paramPage * 8 + k;
@@ -2969,14 +3007,34 @@ private:
             guide.ensure (h, i, it);
             const double v = h.getParam (i, it.param);
             ParamView pv { list[(size_t) idx], guide.text (h, i, it, v), v };
-            sig << it.name << pv.text << String (pv.value, 4) << "|";
+            const String one = it.name + "\n" + pv.text + "\n" + String (pv.value, 4) + "\n" + String ((int) it.pos.size());
+            if (one != drawnCells[k]) { drawnCells[k] = one; changed |= 1u << k; }
+            sig << one << "|";
             params.add (pv);
         }
-        sig << paramCount << paramPage;
+        const String head = String (paramCount) + "/" + String (paramPage) + "/" + String (params.size());
+        if (force || head != drawnParamHead) { drawnParamHead = head; changed |= 1u << 8; }
+        paramDirty = changed;
+        sig << head;
         if (! force && sig == drawnParamSig) return false;
         drawnParamSig = sig;
         return true;
     }
+
+    // après pollParams : seules les cellules dont la valeur a changé (tourner un potard redessinait tout l'écran)
+    void askParams()
+    {
+        if (presetMode || (paramDirty >> 8) != 0) { askRepaint (screenPx()); return; }
+        for (int k = 0; k < 8; ++k) if ((paramDirty >> k) & 1u) askRepaint (S (paramCell (k)).getSmallestIntegerContainer());
+    }
+    void endParamDrag()
+    {
+        if (paramDrag >= 0) askRepaint (S (paramCell (paramDrag)).getSmallestIntegerContainer());        // la case n'est plus éclairée
+        paramDrag = -1; stepDir = 0;
+        releaseParam();
+    }
+    uint32 paramDirty = 0;
+    String drawnCells[8], drawnParamHead;
 
     void drawParams (Graphics& g)
     {
@@ -3011,7 +3069,8 @@ private:
             return;
         }
         const auto col = FxCat::colour (kind);
-        for (int k = 0; k < params.size(); ++k) drawParam (g, k, col);
+        for (int k = 0; k < params.size(); ++k)
+            if (g.clipRegionIntersects (S (paramCell (k)).getSmallestIntegerContainer())) drawParam (g, k, col);
     }
 
     float unitWidth (Typeface::Ptr tf, float size, const String& t) const { return GlyphArrangement::getStringWidth (font (tf, size), t) / (L::kG * s); }
@@ -3438,7 +3497,7 @@ private:
         const int i = paramFxIndex();
         if (i < 0 || std::abs (v - params.getReference (k).value) < 1.0e-7) return;
         eng.chainHost().setParam (i, itemOf (k).param, v);
-        if (pollParams (false)) askRepaint (screenPx());
+        if (pollParams (false)) askParams();
     }
 
     void setParamFrom (int k, Point<float> p)
@@ -3482,7 +3541,7 @@ private:
         const auto& it = itemOf (k);
         paramDragId = it.param;
         if (it.kind == ParamGuide::Kind::push) { paramHeld = it.param; setParamValue (k, 1.0); askRepaint (screenPx()); return; }
-        if (part == partBar) { paramDrag = k; setParamFrom (k, p); return; }
+        if (part == partBar) { paramDrag = k; askRepaint (S (paramCell (k)).getSmallestIntegerContainer()); setParamFrom (k, p); return; }
         stepCell = k; stepDir = part == partMore ? 1 : -1;
         stepAtMs = Time::getMillisecondCounterHiRes() + 420.0;             // maintenu : les pas s'enchaînent
         stepParam (k, stepDir);
@@ -3591,16 +3650,23 @@ private:
 
     void importBanks()
     {
-        chooser = std::make_unique<FileChooser> ("Import Octopus banks (replaces all 64 presets)", File::getSpecialLocation (File::userDocumentsDirectory), "*.octobank");
+        chooser = std::make_unique<FileChooser> ("Import Octopus banks (replaces the " + String (OctopusEngine::kPresets) + " presets, kept in Backups)", File::getSpecialLocation (File::userDocumentsDirectory), "*.octobank");
         chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this] (const FileChooser& fc)
         {
             const auto f = fc.getResult();
             if (! f.existsAsFile()) return;
             MemoryBlock mb;
             f.loadFileAsData (mb);
-            MemoryInputStream mi (mb, false);
-            GZIPDecompressorInputStream gz (mi);
-            if (! eng.importBanks (ValueTree::readFromStream (gz))) eng.say ("Not an Octopus banks file");
+            ValueTree tree;
+            {
+                MemoryInputStream mi (mb, false);
+                GZIPDecompressorInputStream gz (mi);
+                tree = ValueTree::readFromStream (gz);
+            }
+            if (! OctopusEngine::isBanksTree (tree)) tree = ValueTree::readFromData (mb.getData(), mb.getSize());      // copie du dossier Backups
+            if (! OctopusEngine::isBanksTree (tree)) { eng.say ("Not an Octopus banks file"); return; }
+            const bool kept = proc.backupBanks ("before import");               // les presets d'avant restent dans Backups
+            if (eng.importBanks (tree) && kept) eng.say ("Banks imported, previous ones kept in Backups", 5000.0);
         });
     }
 
@@ -3752,6 +3818,173 @@ private:
         else { g.setColour (c); g.fillRoundedRectangle (r, 2.5f); }
     }
 
+    // v1.18.145 : l'accordeur ne redessine que ce qui bouge. Avant, l'écran entier était refait 30 fois par seconde, même
+    // sans jouer (halo flou de la grande lettre et 101 traits du cadran compris). Trois zones en MONO (note, cadran, chiffres),
+    // une par corde en POLY ; le cadran et le halo, qui ne changent pas, sont préparés une fois par le timer.
+    struct TunerSeen { String top, note, needle, text; StringArray rows; } tunerSeen;
+    struct TunerArt
+    {
+        Image meter; Rectangle<int> meterR; String meterKey;            // zones en points, multiples de 4 : pixels entiers à toute échelle
+        struct Halo { String key; Image im; Rectangle<int> r; };
+        std::vector<Halo> halos;                                        // les 8 derniers : note et couleur (faux / juste)
+        const Halo* halo (const String& key) const { for (auto& h : halos) if (h.key == key) return &h; return nullptr; }
+    } tunerArt;
+    static Rectangle<int> grid4 (Rectangle<float> f)
+    {
+        const int x = (int) std::floor (f.getX() / 4.0f) * 4, y = (int) std::floor (f.getY() / 4.0f) * 4;
+        return { x, y, ((int) std::ceil (f.getRight() / 4.0f) * 4) - x, ((int) std::ceil (f.getBottom() / 4.0f) * 4) - y };
+    }
+    Image artImage (Rectangle<int> area, const std::function<void (Graphics&)>& draw) const
+    {
+        Image im (Image::ARGB, jmax (1, roundToInt ((float) area.getWidth() * dispScale)), jmax (1, roundToInt ((float) area.getHeight() * dispScale)), true, SoftwareImageType());
+        Graphics g (im);
+        g.addTransform (AffineTransform::translation ((float) -area.getX(), (float) -area.getY()).scaled (dispScale));
+        draw (g);
+        return im;
+    }
+    struct PolyRows { int n; float pitch, hh, y0; };
+    PolyRows polyRows (const tuna::Snapshot& sn) const
+    {
+        PolyRows p {};
+        p.n = jmax (1, sn.numStrings);
+        p.pitch = jmin (68.7f, 412.0f / (float) p.n); p.hh = jmin (27.1f, p.pitch * 0.4f);
+        // bloc centré : même écart entre la ligne du haut (MODE · ACCORDAGE) et le haut des cordes qu'entre -50 / 0 / +50 et le bas de l'écran
+        p.y0 = (38.0f + 26.0f + kSH - p.pitch * ((float) p.n + 0.5f) + p.hh * 0.5f - 22.0f - 18.0f) * 0.5f;
+        return p;
+    }
+    static constexpr float kMonoY = 318.0f, kMonoH = 57.9f;
+    Rectangle<float> meterArea (float y, float hh, bool labels) const { return { kTx0 - 30.0f, y - hh * 0.25f - 4.0f, kTw + 60.0f, hh * 1.5f + 8.0f + (labels ? 28.0f : 0.0f) }; }
+
+    // note de l'écran MONO : état, couleur, tracé (partagés par le dessin et par la préparation du halo)
+    struct MonoNote { bool has = false, inTune = false; float alpha = 0.3f, cents = 0.0f; Colour state; String letter, accd, oct; };
+    static MonoNote monoNote (const tuna::Snapshot& sn)
+    {
+        MonoNote m;
+        m.has = sn.monoMidi >= 0 && (sn.monoActive || sn.monoAge < 2.0f);
+        m.alpha = ! m.has ? 0.3f : (sn.monoActive ? 1.0f : jmap (jlimit (0.25f, 2.0f, sn.monoAge), 0.25f, 2.0f, 1.0f, 0.4f));
+        m.cents = m.has ? sn.monoCents : 0.0f;
+        m.inTune = m.has && sn.monoPrecise && std::abs (m.cents) <= (float) tuna::TunerEngine::kMonoInTune;
+        m.state = m.inTune ? TC::green() : TC::amber();
+        // note : lettre en Poppins Bold, altération en exposant, octave en indice ; le groupe est centré sur l'écran
+        const String pc = m.has ? String (tuna::pitchClassName (sn.monoMidi)) : String ("--");
+        m.letter = m.has ? pc.substring (0, 1) : pc; m.accd = m.has ? pc.substring (1) : String();
+        m.oct = m.has ? String (tuna::octaveOf (sn.monoMidi)) : String();
+        return m;
+    }
+    Path monoPath (const MonoNote& m) const
+    {
+        const auto big = font (tfBold, 189.8f), small = font (tfBold, 63.3f);
+        const float wL = GlyphArrangement::getStringWidth (big, m.letter);
+        const float wS = jmax (GlyphArrangement::getStringWidth (small, m.accd), GlyphArrangement::getStringWidth (small, m.oct));
+        const float baseline = S (Point<float> (0.0f, 223.8f)).y, capTop = S (Point<float> (0.0f, 129.0f)).y;
+        const float x = S (Point<float> (kSW * 0.5f, 0.0f)).x - (wL + wS) * 0.5f;
+        Path p;
+        GlyphArrangement ga;
+        ga.addLineOfText (big, m.letter, x, baseline);
+        if (m.oct.isNotEmpty()) ga.addLineOfText (small, m.oct, x + wL, baseline);
+        if (m.accd.isNotEmpty()) ga.addLineOfText (small, m.accd, x + wL, capTop + small.getAscent() * 0.72f);
+        ga.createPath (p);
+        return p;
+    }
+    static String haloKeyOf (const MonoNote& m, float s, float ds) { return m.letter + m.accd + m.oct + m.state.toString() + "/" + String (s, 4) + "/" + String (ds, 3); }
+    String meterKeyOf (int rows) const { return String (rows) + "/" + String (s, 4) + "/" + String (dispScale, 3); }
+
+    // traits du cadran (rows = 0 : grand cadran de MONO ; sinon une rangée par corde) : image préparée par le timer, ou
+    // dessinés ici si elle n'est pas prête ou pas à l'échelle exacte de l'écran
+    void drawMeters (Graphics& g, int rows, const tuna::Snapshot& sn)
+    {
+        if (tunerArt.meterKey == meterKeyOf (rows) && exactScale (g))
+        {
+            g.setOpacity (1.0f);
+            g.drawImage (tunerArt.meter, tunerArt.meterR.toFloat());
+        }
+        else allTicks (g, rows, sn);
+    }
+    void allTicks (Graphics& g, int rows, const tuna::Snapshot& sn)
+    {
+        if (rows == 0) { meterTicks (g, kMonoY, kMonoH, true); return; }
+        const auto pr = polyRows (sn);
+        for (int i = 0; i < rows; ++i) meterTicks (g, pr.y0 + pr.pitch * ((float) i + 0.5f) - pr.hh * 0.5f, pr.hh, false);
+    }
+    bool exactScale (Graphics& g) const { return std::abs (g.getInternalContext().getPhysicalPixelScaleFactor() - dispScale) < 0.01f; }
+    bool monoShown (const tuna::Snapshot& sn) const { const auto& c = proc.chroma(); return c.mode == 0 || (c.mode == 1 && sn.monoOffTuning && ! sn.anyStringActive); }
+
+    void prepareTunerArt (const tuna::Snapshot& sn)
+    {
+        const auto& c = proc.chroma();
+        const bool mono = monoShown (sn);
+        if (! mono && c.mode != 1) return;
+        const int rows = mono ? 0 : polyRows (sn).n;
+        if (const auto key = meterKeyOf (rows); key != tunerArt.meterKey)
+        {
+            const auto pr = polyRows (sn);
+            tunerArt.meterR = grid4 (S (mono ? meterArea (kMonoY, kMonoH, true) : Rectangle<float> (kTx0 - 30.0f, pr.y0, kTw + 60.0f, pr.pitch * (float) rows)));
+            tunerArt.meter = artImage (tunerArt.meterR, [&] (Graphics& g) { allTicks (g, rows, sn); });
+            tunerArt.meterKey = key;
+        }
+        if (mono)
+            if (const auto m = monoNote (sn); m.has)
+                if (const auto key = haloKeyOf (m, s, dispScale); tunerArt.halo (key) == nullptr)
+                {
+                    const auto p = monoPath (m);
+                    const auto area = grid4 (p.getBounds().expanded (S (22.0f) * 1.5f));
+                    tunerArt.halos.push_back ({ key, artImage (area, [&] (Graphics& g) { DropShadow (m.state.withAlpha (0.30f), (int) S (22.0f), {}).drawForPath (g, p); }), area });
+                    if (tunerArt.halos.size() > 8) tunerArt.halos.erase (tunerArt.halos.begin());
+                }
+    }
+
+    void tickTuner (const tuna::Snapshot& sn)
+    {
+        prepareTunerArt (sn);
+        const auto& c = proc.chroma();
+        const bool mono = monoShown (sn);
+        TunerSeen now;
+        now.top = String (c.mode) + (mono ? "m" : "") + (c.muted ? "M" : "") + String (c.ref) + c.tuningName + (c.mode == 1 && ! mono && sn.allInTune ? "ok" : "") + String (sn.numStrings);
+        const auto ask = [this] (Rectangle<float> units) { askRepaint (S (units).getSmallestIntegerContainer().expanded (2)); };
+        // place de l'aiguille au quart de pixel ; près du centre, elle s'élargit aussi
+        const auto px = [this] (float cents)
+        {
+            return String (roundToInt (jlimit (-50.0f, 50.0f, cents) * kTw / 100.0f * L::kG * s * dispScale * 4.0f)) + (std::abs (cents) < 3.0f ? "w" + String (roundToInt (cents * 25.0f)) : String());
+        };
+        if (now.top != tunerSeen.top || modeOpen) { tunerSeen = now; tunerSeen.note = "?"; askRepaint (screenPx()); return; }
+        if (mono)
+        {
+            const auto m = monoNote (sn);
+            const String st = String (roundToInt (m.alpha * 40.0f)) + (m.inTune ? "g" : "a") + (m.has ? "1" : "0");
+            now.note = m.letter + m.accd + m.oct + st;
+            now.needle = m.has ? px (m.cents) + st : String();
+            now.text = st + (sn.monoPrecise ? "" : "~") + sign1 (m.cents) + (m.has ? String (sn.monoHz, sn.monoHz < 100 ? 2 : 1) : String());
+            if (now.note != tunerSeen.note)     ask ({ kSW * 0.5f - 170.0f, 72.0f, 340.0f, 200.0f });
+            if (now.needle != tunerSeen.needle) ask (meterArea (kMonoY, kMonoH, false));
+            if (now.text != tunerSeen.text)     ask ({ kSW * 0.5f - 300.0f, 420.0f, 600.0f, 72.0f });
+        }
+        else if (c.mode == 1)
+        {
+            const auto pr = polyRows (sn);
+            for (int row = 0; row < pr.n; ++row)
+            {
+                const auto& st = sn.strings[pr.n - 1 - row];
+                const float alpha = polyAlpha (st);
+                now.rows.add (! st.measured ? String (st.midi) : String (st.midi) + "/" + px (st.cents) + "/" + sign1 (st.cents) + "/" + String (roundToInt (alpha * 40.0f))
+                                                                  + (std::abs (st.cents) <= (float) tuna::TunerEngine::kPolyInTune ? "g" : "a"));
+                if (row >= tunerSeen.rows.size() || tunerSeen.rows[row] != now.rows[row])
+                    ask ({ 60.0f, pr.y0 + pr.pitch * (float) row, 950.0f, pr.pitch });
+            }
+        }
+        else
+        {
+            const bool has = sn.monoMidi >= 0 && (sn.monoActive || sn.monoAge < 2.0f);
+            now.note = String (has ? sn.monoMidi : -1) + (sn.monoActive ? "1" : "0") + (sn.monoPrecise ? "1" : "0") + sign1 (sn.monoCents) + String (sn.monoHz, 3) + "/" + String (strobePhase, 4);
+            if (now.note != tunerSeen.note) ask ({ 0.0f, 72.0f, kSW, kSH - 72.0f });
+        }
+        tunerSeen = now;
+    }
+    static float polyAlpha (const tuna::StringState& st)
+    {
+        if (! st.measured) return 1.0f;
+        return st.active ? 1.0f : jmap (jlimit (0.4f, 6.0f, st.age), 0.4f, 6.0f, 1.0f, 0.45f);
+    }
+
     void drawTuner (Graphics& g)
     {
         const auto& c = proc.chroma();
@@ -3760,6 +3993,7 @@ private:
         g.fillRect (S (Rectangle<float> (0.0f, 0.0f, kSW, kSH)));
         const bool autoMono = c.mode == 1 && sn.monoOffTuning && ! sn.anyStringActive;
         // ligne d'infos : MODE · ACCORDAGE · A 440 · MUTE, centrée (mode : tambour ; accordage, La : menus ; MUTE : coupe le son)
+        if (g.clipRegionIntersects (S (Rectangle<float> (0.0f, 0.0f, kSW, 70.0f)).getSmallestIntegerContainer()))
         {
             const auto t = tunerTop();
             const auto f = tunerTopFont();
@@ -3877,7 +4111,13 @@ private:
 
     // mètre fin : traits blancs (un par cent, moyens tous les 5, grands tous les 10) qui s'effacent vers les bouts,
     // barre blanche au centre, aiguille fine qui grandit en approchant du centre et en prend la taille à 0
-    void fineMeter (Graphics& g, float y, float hh, bool labels, bool centre, bool needle, float cents, Colour needleCol, float alpha)
+    void fineMeter (Graphics& g, float y, float hh, bool centre, bool needle, float cents, Colour needleCol, float alpha)
+    {
+        auto X = [] (float c) { return kTx0 + (c + 50.0f) * kTw / 100.0f; };
+        fineNeedle (g, X (0.0f), y, hh, centre, needle, X (jlimit (-50.0f, 50.0f, cents)), cents, needleCol, alpha);
+    }
+
+    void meterTicks (Graphics& g, float y, float hh, bool labels)
     {
         const float px1 = jmax (S (0.9f), 1.0f) / S (1.0f);          // trait d'au moins 1 pixel
         auto X = [] (float c) { return kTx0 + (c + 50.0f) * kTw / 100.0f; };
@@ -3895,8 +4135,12 @@ private:
                 g.drawText ((c > 0 ? "+" : "") + String (c), S (Rectangle<float> (X ((float) c) - 25.0f, y + hh + 22.0f, 50.0f, 16.0f)), Justification::centred);
             }
         }
+    }
+
+    void fineNeedle (Graphics& g, float x0, float y, float hh, bool centre, bool needle, float xn, float cents, Colour needleCol, float alpha)
+    {
         const float ce = hh * 0.25f;                                  // la barre du centre dépasse les grands traits
-        const auto bar = Rectangle<float> (X (0.0f) - 1.8f, y - ce, 3.6f, hh + 2.0f * ce);
+        const auto bar = Rectangle<float> (x0 - 1.8f, y - ce, 3.6f, hh + 2.0f * ce);
         if (centre)
         {
             g.setColour (Colours::white.withAlpha (0.12f));
@@ -3908,7 +4152,7 @@ private:
         {
             const float k = jmax (0.0f, 1.0f - std::abs (cents) / 3.0f);
             const float ext = ce * (0.375f + 0.625f * k), w = 1.8f + 1.8f * k;
-            const auto r = Rectangle<float> (X (jlimit (-50.0f, 50.0f, cents)) - w * 0.5f, y - ext, w, hh + 2.0f * ext);
+            const auto r = Rectangle<float> (xn - w * 0.5f, y - ext, w, hh + 2.0f * ext);
             g.setColour (needleCol.withAlpha (0.25f * alpha));
             g.fillRoundedRectangle (S (r.expanded (2.5f, 2.0f)), S (2.5f));
             g.setColour (needleCol.withAlpha (alpha));
@@ -3918,18 +4162,17 @@ private:
 
     void tunerPoly (Graphics& g, const tuna::Snapshot& sn)
     {
-        const int n = jmax (1, sn.numStrings);
-        const float pitch = jmin (68.7f, 412.0f / (float) n), hh = jmin (27.1f, pitch * 0.4f);
-        // bloc centré : même écart entre la ligne du haut (MODE · ACCORDAGE) et le haut des cordes qu'entre -50 / 0 / +50 et le bas de l'écran
-        const float topLine = 38.0f + 26.0f, labelsGap = 22.0f, labelsH = 18.0f;
-        const float y0 = (topLine + kSH - pitch * ((float) n + 0.5f) + hh * 0.5f - labelsGap - labelsH) * 0.5f;
+        const auto pr = polyRows (sn);
+        const int n = pr.n;
+        const float pitch = pr.pitch, hh = pr.hh, y0 = pr.y0, labelsGap = 22.0f;
+        drawMeters (g, n, sn);
         for (int row = 0; row < n; ++row)
         {
+            if (! g.clipRegionIntersects (S (Rectangle<float> (0.0f, y0 + pitch * (float) row, kSW, pitch)).getSmallestIntegerContainer())) continue;
             const int idx = n - 1 - row;   // corde la plus aiguë en haut
             const auto& st = sn.strings[idx];
             const float cy = y0 + pitch * ((float) row + 0.5f);
-            float alpha = 1.0f;
-            if (st.measured) alpha = st.active ? 1.0f : jmap (jlimit (0.4f, 6.0f, st.age), 0.4f, 6.0f, 1.0f, 0.45f);
+            const float alpha = polyAlpha (st);
             const bool inTune = st.measured && std::abs (st.cents) <= (float) tuna::TunerEngine::kPolyInTune;
             const auto col = st.measured ? (inTune ? TC::green() : TC::amber()).withAlpha (alpha) : Colour (0xff4a5060);
             {   // nom de la corde : police et taille de la ligne du haut (IBM Plex Mono 21), en gras (contour ajouté)
@@ -3941,7 +4184,7 @@ private:
                 g.fillPath (np);
                 g.strokePath (np, PathStrokeType (S (0.9f), PathStrokeType::curved, PathStrokeType::rounded));
             }
-            fineMeter (g, cy - hh * 0.5f, hh, false, st.measured, st.measured, st.cents, inTune ? TC::green() : TC::amber(), alpha);
+            fineMeter (g, cy - hh * 0.5f, hh, st.measured, st.measured, st.cents, inTune ? TC::green() : TC::amber(), alpha);
             if (st.measured)
             {
                 g.setFont (monoS (18.8f));
@@ -3959,33 +4202,28 @@ private:
 
     void tunerMono (Graphics& g, const tuna::Snapshot& sn)
     {
-        const bool has = sn.monoMidi >= 0 && (sn.monoActive || sn.monoAge < 2.0f);
-        const float alpha = ! has ? 0.3f : (sn.monoActive ? 1.0f : jmap (jlimit (0.25f, 2.0f, sn.monoAge), 0.25f, 2.0f, 1.0f, 0.4f));
-        const float c = has ? sn.monoCents : 0.0f;
-        const bool inTune = has && sn.monoPrecise && std::abs (c) <= (float) tuna::TunerEngine::kMonoInTune;
-        const auto state = inTune ? TC::green() : TC::amber();
+        const auto m = monoNote (sn);
+        const bool has = m.has;
+        const float alpha = m.alpha, c = m.cents;
+        const auto state = m.state;
         const auto col = state.withAlpha (alpha);
-        // note : lettre en Poppins Bold, altération en exposant, octave en indice ; le groupe est centré sur l'écran
-        const String pc = has ? String (tuna::pitchClassName (sn.monoMidi)) : String ("--");
-        const String letter = has ? pc.substring (0, 1) : pc, accd = has ? pc.substring (1) : String();
-        const String oct = has ? String (tuna::octaveOf (sn.monoMidi)) : String();
-        const auto big = font (tfBold, 189.8f), small = font (tfBold, 63.3f);
-        const float wL = GlyphArrangement::getStringWidth (big, letter);
-        const float wS = jmax (GlyphArrangement::getStringWidth (small, accd), GlyphArrangement::getStringWidth (small, oct));
-        const float baseline = S (Point<float> (0.0f, 223.8f)).y, capTop = S (Point<float> (0.0f, 129.0f)).y;
-        const float x = S (Point<float> (kSW * 0.5f, 0.0f)).x - (wL + wS) * 0.5f;
-        Path p;
+        if (g.clipRegionIntersects (S (Rectangle<float> (0.0f, 66.0f, kSW, 220.0f)).getSmallestIntegerContainer()))
         {
-            GlyphArrangement ga;
-            ga.addLineOfText (big, letter, x, baseline);
-            if (oct.isNotEmpty()) ga.addLineOfText (small, oct, x + wL, baseline);
-            if (accd.isNotEmpty()) ga.addLineOfText (small, accd, x + wL, capTop + small.getAscent() * 0.72f);
-            ga.createPath (p);
+            const auto p = monoPath (m);
+            if (has)
+            {
+                if (const auto* h = tunerArt.halo (haloKeyOf (m, s, dispScale)); h != nullptr && exactScale (g))      // halo préparé par le timer
+                {
+                    g.setOpacity (alpha);
+                    g.drawImage (h->im, h->r.toFloat());
+                }
+                else DropShadow (state.withAlpha (0.30f * alpha), (int) S (22.0f), {}).drawForPath (g, p);
+            }
+            g.setColour (col);
+            g.fillPath (p);
         }
-        if (has) DropShadow (state.withAlpha (0.30f * alpha), (int) S (22.0f), {}).drawForPath (g, p);
-        g.setColour (col);
-        g.fillPath (p);
-        fineMeter (g, 318.0f, 57.9f, true, true, has, c, state, alpha);
+        drawMeters (g, 0, sn);
+        fineMeter (g, kMonoY, kMonoH, true, has, c, state, alpha);
         g.setFont (monoS (37.6f));
         g.setColour (col);
         g.drawText (has ? ((sn.monoPrecise ? String() : String ("~")) + sign1 (c) + " c") : String ("-- c"), S (Rectangle<float> (kSW * 0.5f - 200.0f, 424.0f, 400.0f, 42.0f)), Justification::centred);
@@ -4419,8 +4657,7 @@ private:
             pressedFs = -1;
             askRepaint (r (Rectangle<float> (L::fsSprite, L::fsSprite).withCentre ({ L::fsX[f], L::fsY })).toNearestInt());
         }
-        paramDrag = -1; stepDir = 0;
-        releaseParam();
+        endParamDrag();
         mixDragLane = -1; mixDragWhat = -1;
         if (downSlot >= 0)
         {
@@ -4597,8 +4834,8 @@ private:
                     else if (a == cSave) confirmSave (idx);
                     else if (a == cRename) startRename (sl);
                     else if (a == cCopy) { eng.copy (idx); eng.say ("Copied " + OctopusEngine::label (idx)); }
-                    else if (a == cPaste) eng.paste (idx);
-                    else if (a == cClear) eng.clear (idx);
+                    else if (a == cPaste) confirmPaste (idx);
+                    else if (a == cClear) confirmClear (idx);
                 }
                 break;
         }
@@ -4667,6 +4904,27 @@ private:
         m.addItem (2, "Cancel");
         SafePointer<PedalView> sp (this);
         styled (m).showMenuAsync (PopupMenu::Options(), [sp, idx] (int r) { if (sp != nullptr && r == 1) sp->eng.save (idx); });
+    }
+
+    // v1.18.145 : coller sur un preset enregistré ou l'effacer : confirmation, comme pour SAVE (un clic à côté le perdait)
+    void confirmPaste (int idx)
+    {
+        if (! eng.preset (idx).saved) { eng.paste (idx); return; }
+        confirm ("Replace " + OctopusEngine::label (idx) + " ?", idx, "Yes, paste the copied preset in " + OctopusEngine::label (idx), [this, idx] { eng.paste (idx); });
+    }
+    void confirmClear (int idx)
+    {
+        if (! eng.preset (idx).saved) { eng.clear (idx); return; }
+        confirm ("Clear " + OctopusEngine::label (idx) + " ?", idx, "Yes, clear " + OctopusEngine::label (idx), [this, idx] { eng.clear (idx); });
+    }
+    void confirm (const String& title, int idx, const String& yes, std::function<void()> go)
+    {
+        PopupMenu m;
+        menuHeader (m, MenuStyle::Badge::ofUi (MenuStyle::icoSave), title, eng.displayName (idx));
+        m.addItem (1, yes);
+        m.addItem (2, "Cancel");
+        SafePointer<PedalView> sp (this);
+        styled (m).showMenuAsync (PopupMenu::Options(), [sp, go = std::move (go)] (int r) { if (sp != nullptr && r == 1) { go(); sp->askRepaint (sp->screenPx()); } });
     }
 
     void saveMenu()
@@ -5384,6 +5642,18 @@ private:
         const double now = Time::getMillisecondCounterHiRes();
         auto* ed = findParentComponentOfClass<OctopusEditor>();
         if (ed != nullptr) ed->checkRenderer();
+        if (now - lastVisibleCheckMs > 250.0)                 // fenêtre réduite ou onglet caché : plus rien à animer ni à analyser
+        {
+            lastVisibleCheckMs = now;
+            auto* peer = getPeer();
+            const bool seen = peer == nullptr || wiga::nativeWindowVisible (peer->getNativeHandle());
+            if (seen != windowSeen)
+            {
+                windowSeen = seen;
+                proc.setMiniTuner (seen);
+                if (seen) repaint();
+            }
+        }
         pollChocolate();
         if (now - lastGlowReadMs > 2000.0)                    // Glow intensity réglé dans une autre fenêtre d'Octopus
         {
@@ -5400,11 +5670,11 @@ private:
         else if (resizeSettle == 0 && now - lastScaleCheckMs > 250.0)
         {
             lastScaleCheckMs = now;
-            const float sc = physScale(), ap = (float) Component::getApproximateScaleFactorForComponent (this);
+            const float sc = seenScale > 0.0f ? seenScale : physScale(), ap = (float) Component::getApproximateScaleFactorForComponent (this);
             if (std::abs (sc - dispScale) > 0.01f || std::abs (ap - approxScale) > 0.01f) { dispScale = sc; approxScale = ap; rebuildCaches(); }
         }
 
-        if (repaintAskedMs > 0.0 && isShowing() && now - repaintAskedMs > 1500.0 && lastPaintMs < repaintAskedMs)
+        if (repaintAskedMs > 0.0 && windowSeen && isShowing() && now - repaintAskedMs > 1500.0 && lastPaintMs < repaintAskedMs)
         {
             repaintAskedMs = 0.0;
             if (ed != nullptr) ed->resetRenderer();
@@ -5424,15 +5694,15 @@ private:
         }
 
         // accordeur : l'écran de CHROMA s'anime en continu tant que le bloc CHROMA est allumé
-        if (tunerShown())
+        if (tunerShown() && windowSeen)
         {
             if (! drawnTuner) { drawnTuner = true; if (overlay != Overlay::none) closeOverlay(); }
             const auto sn = proc.tunerSnapshot();
-            strobePhase += (1.0f / 30.0f) * jlimit (-6.0f, 6.0f, sn.monoCents * 0.25f);
+            if (sn.monoMidi >= 0 && (sn.monoActive || sn.monoAge < 2.0f)) strobePhase += (1.0f / 30.0f) * jlimit (-6.0f, 6.0f, sn.monoCents * 0.25f);
             if (std::abs (strobePhase) > 1.0e4f) strobePhase = 0.0f;
-            askRepaint (screenPx());
+            tickTuner (sn);
         }
-        else if (drawnTuner) { drawnTuner = false; askRepaint (screenPx()); }
+        else if (drawnTuner && ! tunerShown()) { drawnTuner = false; tunerSeen = {}; tunerArt = {}; askRepaint (screenPx()); }
 
         if (stepDir != 0 && overlay == Overlay::params && Time::getMillisecondCounterHiRes() >= stepAtMs)
         {
@@ -5449,7 +5719,7 @@ private:
             askRepaint (screenPx());
         }
         else if (overlay == Overlay::params && ++pollTick % 3 == 0 && paramDrag < 0 && pollParams (false))
-            askRepaint (screenPx());
+            askParams();
 
         // LED des footswitchs : fondu (0.45 à l'allumage, 0.28 à l'extinction, comme Echoflex), couleur selon le mode
         for (int f = 0; f < kLeds; ++f)
@@ -5743,7 +6013,7 @@ double OctopusEditor::screenParam (int op, int cell, float at)
     const auto p = Point<float> (bar.getX() + bar.getWidth() * at, bar.getCentreY());
     if (op == 1) v.paramDown (cell, p);
     else if (op == 2 || op == 3) { v.paramDown (cell, v.paramStepRect (cell, op == 3).getCentre()); v.stepDir = 0; }
-    else if (op == 4) { v.paramDrag = -1; v.stepDir = 0; v.releaseParam(); }
+    else if (op == 4) v.endParamDrag();
     else if (op == 5) v.paramDown (cell, v.paramCell (cell).getTopLeft() + Point<float> (60.0f, 20.0f));
     else if (op == 6) v.setParamFrom (cell, p);
     v.pollParams (true);

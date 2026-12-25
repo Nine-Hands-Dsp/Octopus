@@ -261,10 +261,13 @@ static bool isOnSwitchName (const juce::String& raw, bool& invert)
 bool OctopusEngine::usesPedalBypassFor (const FxInfo& f, int i, bool& invert)
 {
     auto it = bypassCache.find (f.guid);
+    // v1.18.145 : plugin hors ligne au moment de la recherche (aucun réglage lisible) : cherché de nouveau quand il revient
+    if (it != bypassCache.end() && it->second.retry && ! f.offline) { bypassCache.erase (it); it = bypassCache.end(); }
     if (it == bypassCache.end())
     {
         BypassInfo b;
         const int n = host.numParams (i);
+        b.retry = f.offline;
         // REAPER ajoute « Bypass », « Wet », « Delta » à la fin de chaque effet : c'est son propre bypass, on l'ignore
         int lim = n;
         if (n >= 3 && host.paramName (i, n - 3) == "Bypass" && host.paramName (i, n - 2) == "Wet" && host.paramName (i, n - 1) == "Delta") lim = n - 3;
@@ -290,10 +293,12 @@ bool OctopusEngine::usesPedalBypassFor (const FxInfo& f, int i, bool& invert)
 // pour que répétitions et reverb s'éteignent naturellement ; tous les autres sont coupés par REAPER (plus aucun calcul)
 bool OctopusEngine::keepsTrails (const juce::String& plugin)
 {
+    static std::map<juce::String, bool> known;                  // v1.18.145 : réponse gardée (demandée 7 fois par seconde par effet)
+    if (const auto it = known.find (plugin); it != known.end()) return it->second;
     const int k = FxCat::classify (plugin);
-    if (k == FxCat::delay || k == FxCat::reverb) return true;
     const auto n = FxCat::shortName (plugin).toLowerCase();
-    return n.contains ("freeze") || n.contains ("shimmer") || n.contains ("textur") || n.contains ("backdraft");
+    return known[plugin] = k == FxCat::delay || k == FxCat::reverb
+                           || n.contains ("freeze") || n.contains ("shimmer") || n.contains ("textur") || n.contains ("backdraft");
 }
 
 int OctopusEngine::pedalBypassParam (int i, bool& invert)
@@ -450,8 +455,10 @@ int OctopusEngine::addFxList (const juce::Array<InstalledFx>& list, int blockPos
 
 bool OctopusEngine::isChroma (const FxInfo& f)
 {
-    const auto n = f.original.isNotEmpty() ? f.original : f.name;
-    return (n.containsIgnoreCase ("CHROMA") || n.containsIgnoreCase ("Tuna")) && (n.containsIgnoreCase ("NINE HANDS") || n.containsIgnoreCase ("Studio Wiga"));
+    static std::map<juce::String, bool> known;                  // v1.18.145 : réponse gardée (demandée 30 fois par seconde par effet)
+    const auto& n = f.original.isNotEmpty() ? f.original : f.name;
+    if (const auto it = known.find (n); it != known.end()) return it->second;
+    return known[n] = (n.containsIgnoreCase ("CHROMA") || n.containsIgnoreCase ("Tuna")) && (n.containsIgnoreCase ("NINE HANDS") || n.containsIgnoreCase ("Studio Wiga"));
 }
 
 int OctopusEngine::chromaIndex() const
@@ -1097,12 +1104,34 @@ void OctopusEngine::toggleAssign (int f, const juce::String& guid)
     {
         stompGuids[f].add (guid);
     }
-    changed();
+    stompsChanged();
+}
+
+// blocs commandés par un footswitch en mode STOMP : positions gardées avec le preset (A <-> B d'un groupe : + 10000)
+juce::Array<int> OctopusEngine::stompPositions (int f) const
+{
+    juce::Array<int> r;
+    for (auto& g : stompGuids[f]) { const int b = blockOf (g); if (b >= 0) r.add (g.startsWith ("ab:") ? b + 10000 : b); }
+    return r;
+}
+
+// v1.18.145 : attribution d'un footswitch STOMP gardée tout de suite dans le preset en cours (tant que la piste a bien sa
+// chaîne). Avant, elle était perdue au premier changement de preset si on ne pensait pas à SAVE, sans rien pour le dire.
+void OctopusEngine::stompsChanged()
+{
+    bool diff = false;
+    if (trustCurrent())
+    {
+        auto& p = presets[(size_t) cur];
+        for (int f = 0; f < kKeys; ++f)
+            if (const auto now = stompPositions (f); now != p.stomp[f]) { p.stomp[f] = now; diff = true; }
+    }
+    if (diff) presetsChanged(); else changed();
 }
 
 void OctopusEngine::clearAssign (int f)
 {
-    if (juce::isPositiveAndBelow (f, kKeys)) { stompGuids[f].clear(); presetsChanged(); }
+    if (juce::isPositiveAndBelow (f, kKeys)) { stompGuids[f].clear(); stompsChanged(); }
 }
 
 // ------------------------------------------------------------------ banks / presets
@@ -1135,11 +1164,7 @@ bool OctopusEngine::save (int idx)
     p.onStates.clear();
     for (auto i : blk) p.onStates.add (fx.getReference (i).enabled ? "1" : "0");
     if (p.onStates.size() != p.entries.size()) p.onStates.clear();
-    for (int f = 0; f < kKeys; ++f)
-    {
-        p.stomp[f].clear();
-        for (auto& g : stompGuids[f]) { const int b = blockOf (g); if (b >= 0) p.stomp[f].add (g.startsWith ("ab:") ? b + 10000 : b); }   // A <-> B : + 10000
-    }
+    for (int f = 0; f < kKeys; ++f) p.stomp[f] = stompPositions (f);
     p.saved = true;
     if (p.semi >= 0 && semiNow) p.semi = semiNow();                     // preset lié à Semitones : garde la transposition du moment
     if (p.name.isEmpty()) p.name = "Preset " + label (idx);
@@ -1563,7 +1588,7 @@ void OctopusEngine::clear (int idx)
     presets[(size_t) idx] = Preset();
     if (cur == idx) { cur = -1; sigLoaded = {}; }
     say ("Cleared " + label (idx));
-    changed();
+    presetsChanged();                    // v1.18.145 : effacé aussi dans la bibliothèque commune (il revenait à la session suivante)
 }
 
 void OctopusEngine::paste (int idx)
@@ -1765,7 +1790,7 @@ juce::ValueTree OctopusEngine::banksTree (bool withStates) const
 
 bool OctopusEngine::importBanks (const juce::ValueTree& t)
 {
-    if (! t.hasType ("OCTOPUS_BANKS") && ! t.hasType ("OCTOPUS")) return false;
+    if (! isBanksTree (t)) return false;
     for (auto& p : presets) p = Preset();
     const int ver = (int) t.getProperty ("version", 1);
     for (auto c : t)

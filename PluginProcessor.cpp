@@ -73,12 +73,17 @@ OctopusProcessor::OctopusProcessor (bool demoChain)
     startTimerHz (30);
 }
 
+static juce::MemoryBlock binOf (const juce::ValueTree&);
+static bool writeBin (const juce::File&, const juce::MemoryBlock&);
+
 OctopusProcessor::~OctopusProcessor()
 {
     stopTimer();
     cancelPendingUpdate();
     *libAlive = false;
     libPool.removeAllJobs (false, 10000);                // écriture de la bibliothèque en cours : on la laisse finir
+    if (libInit && banksDirty)                           // v1.18.145 : preset enregistré juste avant de fermer REAPER
+        if (const auto mb = binOf (engine->banksTree()); mb != libBin) writeBin (libraryFile(), mb);
     analysis.stopThread (2000);
 }
 
@@ -107,7 +112,7 @@ void OctopusProcessor::AnalysisThread::run()
     while (! threadShouldExit())
     {
         int ready = owner.tunerFifo.getNumReady();
-        if (ready == 0) { wait (5); continue; }
+        if (ready < 256) { wait (15); continue; }           // v1.18.145 : ~60 réveils par seconde au lieu de 200 (une analyse toutes les 20 ms)
         while (ready > 0 && ! threadShouldExit())
         {
             const int n = juce::jmin (ready, (int) tmp.size());
@@ -223,11 +228,16 @@ void OctopusProcessor::setSemitonesPreset (int i)
 // l'accordeur écoute quand un écran d'accordeur est affiché ou qu'une fenêtre est ouverte (mini CHROMA de l'en-tête)
 void OctopusProcessor::syncTunerThread()
 {
-    const bool want = chromaState.on || miniTunerUsers.load() > 0;
+    const bool want = miniTunerUsers.load() > 0;                // v1.18.145 : aucune fenêtre visible : rien à montrer, rien à calculer
+    tuner.setDetail (tunerDetail());
     if (want == tunerOn.load()) return;
     if (want) { tunerFifo.reset(); tunerOn = true; analysis.startThread (juce::Thread::Priority::low); }
     else { tunerOn = false; analysis.stopThread (500); }
 }
+
+// ce que l'écran montre décide de ce qui est calculé : note seule pour le petit accordeur de l'en-tête, note précise pour
+// MONO / STROBE, une mesure par corde seulement en POLY
+int OctopusProcessor::tunerDetail() const { return ! chromaState.on ? 0 : (chromaState.mode == 1 ? 2 : 1); }
 
 void OctopusProcessor::toggleInternalTuner()
 {
@@ -416,13 +426,15 @@ void OctopusProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     // heure d'arrivée de chaque message (les doubles appuis se mesurent à l'arrivée, pas quand le timer les lit)
     const double blockMs = midi.isEmpty() ? 0.0 : juce::Time::getMillisecondCounterHiRes();
     bool queued = false;
+    // v1.18.145 : octets lus directement (un message SysEx copié en MidiMessage demandait de la mémoire en plein calcul audio)
     for (const auto m : midi)
     {
-        const auto msg = m.getMessage();
+        const int st = m.numBytes > 0 ? m.data[0] & 0xf0 : 0;
+        const auto ch = (juce::uint8) (m.numBytes > 0 ? (m.data[0] & 0x0f) + 1 : 0);
         const double at = blockMs + 1000.0 * (double) m.samplePosition / sampleRate;
         MidiEv ev {};
-        if (msg.isController())         ev = { 0, (juce::uint8) msg.getChannel(), (juce::uint8) msg.getControllerNumber(), (juce::uint8) msg.getControllerValue(), at };
-        else if (msg.isProgramChange()) ev = { 1, (juce::uint8) msg.getChannel(), (juce::uint8) msg.getProgramChangeNumber(), 0, at };
+        if (st == 0xb0 && m.numBytes >= 3)      ev = { 0, ch, (juce::uint8) (m.data[1] & 127), (juce::uint8) (m.data[2] & 127), at };
+        else if (st == 0xc0 && m.numBytes >= 2) ev = { 1, ch, (juce::uint8) (m.data[1] & 127), 0, at };
         else continue;
         const auto w = midiFifo.write (1);                 // sans verrou ni allocation
         if (w.blockSize1 > 0) midiBuf[(size_t) w.startIndex1] = ev;
@@ -438,11 +450,11 @@ void OctopusProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         bool eaten = false;
         for (const auto m : midi)
         {
-            const auto msg = m.getMessage();
-            const bool eat = (msg.isProgramChange() && eatPc.load (std::memory_order_relaxed))
-                          || (msg.isController() && (eatAllCc.load (std::memory_order_relaxed)
-                                                     || eatCc[(size_t) (msg.getControllerNumber() & 127)].load (std::memory_order_relaxed)));
-            if (eat) eaten = true; else passMidi.addEvent (msg, m.samplePosition);
+            const int st = m.numBytes > 0 ? m.data[0] & 0xf0 : 0;
+            const bool eat = (st == 0xc0 && eatPc.load (std::memory_order_relaxed))
+                          || (st == 0xb0 && m.numBytes >= 3 && (eatAllCc.load (std::memory_order_relaxed)
+                                                                || eatCc[(size_t) (m.data[1] & 127)].load (std::memory_order_relaxed)));
+            if (eat) eaten = true; else passMidi.addEvent (m.data, m.numBytes, m.samplePosition);
         }
         if (eaten) midi.swapWith (passMidi);
     }
@@ -488,7 +500,7 @@ void OctopusProcessor::timerCallback()
             const juce::ScopedLock sl (stateLock);
             std::swap (pending, pendingEngineState);
         }
-        if (pending.isValid()) { engine->fromTree (pending); storeEngineState(); }
+        if (pending.isValid()) takeState (pending);
     }
 
     readMidi();
@@ -561,17 +573,76 @@ static bool writeBin (const juce::File& f, const juce::MemoryBlock& bin)
 
 static bool writeBanks (const juce::File& f, const juce::ValueTree& t) { return writeBin (f, binOf (t)); }
 
+// v1.18.145 : état rendu par REAPER. À l'ouverture d'un projet, la bibliothèque commune est relue juste après
+// (syncLibrary). En cours de session (Ctrl+Z dans REAPER...), l'état date d'avant : ses presets aussi. Les presets
+// enregistrés depuis en étaient perdus, puis effacés de la bibliothèque au prochain SAVE. La bibliothèque fait foi.
+void OctopusProcessor::takeState (const juce::ValueTree& t)
+{
+    juce::MemoryBlock keep;
+    if (libInit) keep = banksDirty ? binOf (engine->banksTree()) : libBin;
+    engine->fromTree (t);
+    if (keep.getSize() > 0)
+        if (const auto lib = juce::ValueTree::readFromData (keep.getData(), keep.getSize()); lib.hasType ("OCTOPUS_BANKS"))
+            engine->replacePresets (lib);
+    storeEngineState();
+}
+
+// copie datée des presets actuels dans Backups (avant un import qui les remplace tous)
+bool OctopusProcessor::backupBanks (const juce::String& why)
+{
+    const auto dir = libraryFile().getParentDirectory().getChildFile ("Backups");
+    dir.createDirectory();
+    return writeBanks (dir.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + " " + why + ".octobank"), engine->banksTree());
+}
+
+// écriture hors du thread de l'interface ; une copie par jour de l'ancienne bibliothèque (Backups, les 10 dernières)
+void OctopusProcessor::saveLibrary (const juce::File& f, juce::MemoryBlock bin)
+{
+    const auto day = juce::Time::getCurrentTime().formatted ("%Y-%m-%d");
+    const bool backup = day != libBackupDay;
+    libBackupDay = day;
+    libWriting = true;
+    auto alive = libAlive;
+    libPool.addJob ([this, f, bin = std::move (bin), alive, backup, day]
+    {
+        if (backup && f.existsAsFile())
+        {
+            const auto dir = f.getParentDirectory().getChildFile ("Backups");
+            const auto dst = dir.getChildFile (day + " banks.octobank");
+            if (! dst.existsAsFile()) { dir.createDirectory(); f.copyFileTo (dst); }
+            auto old = dir.findChildFiles (juce::File::findFiles, false, "????-??-?? banks.octobank");
+            old.sort();
+            for (int i = 0; i < old.size() - 10; ++i) old.getReference (i).deleteFile();
+        }
+        writeBin (f, bin);
+        const auto t = f.getLastModificationTime();
+        juce::MessageManager::callAsync ([this, t, alive] { if (*alive) { libSeen = t; libWriting = false; } });
+    });
+}
+
 void OctopusProcessor::syncLibrary()
 {
     const auto f = libraryFile();
     if (libWriting.load()) return;                                   // v1.18.112 : écriture en cours (thread à part)
     if (! libInit)
     {
-        libInit = true;
         const auto mine = engine->banksTree();
         if (f.existsAsFile())
         {
             const auto lib = readBanks (f);
+            // v1.18.145 : fichier présent mais illisible (occupé par un autre programme, copie en cours) : nouvel essai deux fois
+            // par seconde pendant 10 s. Vraiment abîmé : mis de côté dans Backups. Avant, il était tout de suite remplacé par
+            // les presets du projet ouvert.
+            if (! lib.isValid())
+            {
+                if (++libUnreadable < 20) return;
+                const auto dir = f.getParentDirectory().getChildFile ("Backups");
+                dir.createDirectory();
+                const auto dst = dir.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + " unreadable.octobank");
+                if (! f.moveFileTo (dst)) { libUnreadable = 0; return; }
+                engine->say ("Presets library unreadable : kept in Backups, presets taken from this project", 9000.0);
+            }
+            libInit = true;
             if (lib.isValid())
             {
                 // v1.18.112 : le projet ne garde plus l'état des plugins (seule la bibliothèque l'a) : on compare sans lui
@@ -591,6 +662,7 @@ void OctopusProcessor::syncLibrary()
                 return;
             }
         }
+        libInit = true;
         libBin = binOf (mine);
         writeBin (f, libBin);                                    // première fois : la bibliothèque part des presets de ce projet
         libSeen = f.getLastModificationTime(); banksDirty = false;
@@ -615,14 +687,7 @@ void OctopusProcessor::syncLibrary()
     if (host != nullptr) host->markDirty();                      // REAPER proposera d'enregistrer le projet
     // v1.18.112 : compression (plusieurs Mo avec l'état des plugins) et écriture sur le disque hors du thread de
     // l'interface : plus d'à-coup à l'écran ni sur les footswitchs quand un preset est enregistré
-    libWriting = true;
-    auto alive = libAlive;
-    libPool.addJob ([this, f, mb = std::move (mb), alive]
-    {
-        writeBin (f, mb);
-        const auto t = f.getLastModificationTime();
-        juce::MessageManager::callAsync ([this, t, alive] { if (*alive) { libSeen = t; libWriting = false; } });
-    });
+    saveLibrary (f, std::move (mb));
 }
 
 void OctopusProcessor::storeEngineState()
@@ -704,11 +769,7 @@ void OctopusProcessor::setStateInformation (const void* data, int size)
     if (params.isValid()) apvts.replaceState (params);
     const auto eng = root.getChildWithName ("OCTOPUS");
     if (! eng.isValid()) return;
-    if (juce::MessageManager::existsAndIsCurrentThread())
-    {
-        engine->fromTree (eng);
-        storeEngineState();
-    }
+    if (juce::MessageManager::existsAndIsCurrentThread()) takeState (eng);
     else
     {
         const juce::ScopedLock sl (stateLock);

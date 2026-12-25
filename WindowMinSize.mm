@@ -156,4 +156,13 @@ namespace wiga
         [w setTitle: want];
         return true;
     }
+
+    bool nativeWindowVisible (void* nativeHandle)
+    {
+        NSView* v = (__bridge NSView*) nativeHandle;
+        if (v == nil || ! [v isKindOfClass: [NSView class]]) return true;
+        NSWindow* w = [v window];
+        if (w == nil) return true;
+        return [w isVisible] && ! [w isMiniaturized] && ! [v isHiddenOrHasHiddenAncestor];
+    }
 }

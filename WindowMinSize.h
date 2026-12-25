@@ -51,4 +51,7 @@ namespace wiga
     // v1.18.127 : titre d'une fenêtre native (fenêtre flottante d'un effet dans REAPER : HWND sous Windows,
     // HWND SWELL = NSView* sous macOS). Ne change rien si le titre est déjà celui voulu. Renvoie true si changé.
     bool setNativeWindowTitle (void* nativeHandle, const char* utf8Title);
+
+    // v1.18.145 : la fenêtre du plugin est-elle réellement affichée (ni réduite, ni dans un onglet caché) ? true si on ne sait pas.
+    bool nativeWindowVisible (void* nativeHandle);
 }
