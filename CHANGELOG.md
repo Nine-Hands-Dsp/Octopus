@@ -1,5 +1,10 @@
 # Octopus — changelog
 
+## 1.18.143 (25 déc. 2026)
+- Freeze Shimmer : Octopus le coupe et le rallume avec son propre interrupteur (Engage). La reverb s'éteint naturellement au lieu de s'arrêter net.
+- Delays, reverbs et freeze : si le bypass du format VST3 était resté allumé dans un ancien projet ou preset, le bloc s'affiche éteint, et le rallumer rend bien le son.
+- Changement de preset : un delay, une reverb ou un freeze éteint dans un preset et allumé dans l'autre reprend toujours les potards du preset, même si un seul a légèrement changé.
+
 ## 1.18.142 (25 déc. 2026)
 - Panneau des réglages : majuscule à chaque mot dans les noms des réglages et de leurs positions (Bypass - BOW Footswitch, Bypass - Plug-in (VST3), True Bypass, 1/8 Triplet...). Les noms tout en capitales (REAPER, BOW, LFO) et les unités (ms, dB, Hz) ne changent pas.
 

@@ -286,7 +286,7 @@ private:
     std::array<int, kCombos> comboCcNum { 26, 27, 28 };
     bool inCombo (int f) const;                          // ce footswitch fait partie d'un double appui actif
 
-    struct BypassInfo { int param = -1; bool invert = false; };
+    struct BypassInfo { int param = -1; bool invert = false; int vst = -1; };      // vst : bypass que le format VST3 ajoute à côté
     std::map<juce::String, BypassInfo> bypassCache;      // par instance (guid)
     // v1.18.109 : dernier état vu (case REAPER, interrupteur de la pédale) des blocs coupés par REAPER, pour que le
     // bouton de la pédale garde sa fonction : on suit ses changements au lieu de le remettre sur ON

@@ -700,6 +700,24 @@ int main()
         eng.refreshNow();
         check (eng.fsLit (0), "STOMP A allumé à l'écran");
         eng.setMode (OctopusEngine::presetMode);
+
+        // Freeze Shimmer : son interrupteur s'appelle « Engage » ; ancien projet où le bypass du format VST3 est resté allumé
+        auto fz = makeFx ("VST3: Freeze Shimmer (Nine Hands DSP)");
+        fz.paramNames = { "DRY", "EFFECT", "Freeze (footswitch)", "Engage", "MIDI Channel", "Bypass", "Program", "Bypass", "Wet", "Delta" };
+        fz.paramStepCount = { 0, 0, 2, 2, 17, 2, 6, 2, 0, 2 };
+        fz.params = { 0.5, 0.5, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0 };
+        tr.fx.push_back (fz);
+        eng.refreshNow();
+        const int fi = eng.blocks()[eng.blocks().size() - 1];
+        auto& q = tr.fx.back().params;
+        bool in2 = true;
+        check (eng.pedalBypassParam (fi, in2) == 3 && ! in2 && eng.usesPedalBypass (fi), "Freeze Shimmer : interrupteur de la pédale trouvé (Engage)");
+        check (! eng.chain().getReference (fi).enabled, "Freeze Shimmer : bypass VST3 resté allumé, bloc affiché OFF");
+        eng.toggle (fi);
+        check (q[3] > 0.5 && q[5] < 0.5 && eng.chain().getReference (fi).enabled, "Freeze Shimmer rallumé : bypass VST3 remis à zéro, bloc affiché ON");
+        eng.toggle (fi);
+        check (q[3] < 0.5 && q[5] < 0.5 && tr.fx.back().enabled && ! eng.chain().getReference (fi).enabled, "Freeze Shimmer coupé par Engage : REAPER le laisse tourner, la reverb s'éteint seule");
+        eng.toggle (fi);
     }
 
     // la piste disparaît (supprimée) : plus prêt, pas de plantage
@@ -835,6 +853,34 @@ int main()
         eng.load (33);                                              // autre capture : état complet
         check (silentSwitch && silentKnobs && quietOn == 1 && quietOff == 1, "son baissé seulement quand un plugin reçoit un état complet ou est chargé (ON / OFF, potards : jamais)");
         eng.onQuiet = nullptr;
+        gParent = nullptr;
+    }
+
+    // ---- v1.18.143 : presets enregistrés quand Octopus coupait Freeze Shimmer par le bypass du format VST3
+    {
+        gParent = &tr;
+        tr.fx.clear(); tr.rec.clear();
+        auto o = makeFx ("VST3: Octopus (Nine Hands DSP)"); o.token = &token; tr.fx.push_back (o);
+        tr.fx.push_back (makeFx ("VST3: Doorn (Nine Hands DSP)"));
+        auto fz = makeFx ("VST3: Freeze Shimmer (Nine Hands DSP)");
+        fz.paramNames = { "DRY", "EFFECT", "Freeze (footswitch)", "Engage", "MIDI Channel", "Bypass", "Program", "Bypass", "Wet", "Delta" };
+        fz.paramStepCount = { 0, 0, 2, 2, 17, 2, 6, 2, 0, 2 };
+        fz.params = { 0.5, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0 };
+        fz.juceXml = true;
+        tr.fx.push_back (fz);
+        eng.refreshNow(); eng.save (34);                            // allumé
+        tr.fx[2].params = { 0.5, 0.7, 0.0, 1.0, 0.0, 1.0, 0.0 };   // éteint à l'ancienne (Bypass du format VST3), autre dosage
+        eng.refreshNow(); eng.save (35);
+        String got;
+        for (int k : { 34, 35, 34, 35, 34 })
+        {
+            eng.load (k); eng.refreshNow();
+            const auto& q = tr.fx[2].params;
+            const bool on = k == 34, ok = tr.fx[2].enabled && (q[3] > 0.5) == on && q[5] < 0.5 && eng.chain().getReference (2).enabled == on
+                                          && std::abs (q[1] - (on ? 0.5 : 0.7)) < 1e-6;
+            got << (ok ? "" : " [" + String (k) + " : Engage " + String (q[3]) + " Bypass " + String (q[5]) + " Effect " + String (q[1]) + "]");
+        }
+        check (got.isEmpty(), "anciens presets de Freeze Shimmer : ON / OFF par Engage, bypass VST3 toujours à zéro" + got);
         gParent = nullptr;
     }
 

@@ -148,8 +148,8 @@ void OctopusEngine::refreshNow()
             if (f.isSelf || Routing::roleOf (f) != Routing::none) continue;
             bool inv = false;
             const bool pedal = usesPedalBypassFor (f, i, inv);
-            const int p = bypassCache[f.guid].param;
-            if (pedal) { if (f.enabled) { const bool v = host.getParam (i, p) >= 0.5; f.enabled = inv ? ! v : v; } continue; }
+            const int p = bypassCache[f.guid].param, vst = bypassCache[f.guid].vst;
+            if (pedal) { if (f.enabled) { const bool v = host.getParam (i, p) >= 0.5; f.enabled = (inv ? ! v : v) && (vst < 0 || host.getParam (i, vst) < 0.5); } continue; }
             if (p < 0) continue;                                 // pas d'interrupteur : case REAPER seule
             if (inLoad) { if (f.enabled) f.enabled = (host.getParam (i, p) >= 0.5) != inv; continue; }   // preset en cours de rappel
             // v1.18.109 : bloc coupé par REAPER. L'interrupteur de la pédale et la case REAPER vont ensemble (OFF = pédale
@@ -253,7 +253,7 @@ static bool isOnSwitchName (const juce::String& raw, bool& invert)
     const auto n = raw.trim().toLowerCase();
     if (n == "bypass" || n.startsWith ("bypass ") || n == "bypassed") { invert = true; return true; }
     invert = false;
-    static const char* on[] = { "on", "on/off", "on / off", "effect on", "fx on", "enable", "enabled", "active", "power", "footswitch", "effect" };
+    static const char* on[] = { "on", "on/off", "on / off", "effect on", "fx on", "enable", "enabled", "active", "power", "footswitch", "effect", "engage" };
     for (auto* o : on) if (n == o) return true;
     return n.startsWith ("footswitch") || n.startsWith ("effect on") || n.startsWith ("on/off");
 }
@@ -273,6 +273,10 @@ bool OctopusEngine::usesPedalBypassFor (const FxInfo& f, int i, bool& invert)
             bool inv = false;
             if (isOnSwitchName (host.paramName (i, p), inv) && host.paramSteps (i, p) == 2) { b.param = p; b.invert = inv; break; }
         }
+        // v1.18.143 : la pédale a son interrupteur ET le bypass du format VST3 (« Bypass », plus loin dans la liste). Resté
+        // allumé dans un ancien projet ou preset, il laisserait l'effet muet : Octopus en tient compte et le remet à zéro
+        for (int p = lim - 1; b.param >= 0 && p > b.param; --p)
+            if (host.paramName (i, p) == "Bypass" && host.paramSteps (i, p) == 2) { b.vst = p; break; }
         it = bypassCache.emplace (f.guid, b).first;
     }
     invert = it->second.invert;
@@ -346,6 +350,8 @@ void OctopusEngine::setOn (int i, bool on)
         const int p = pedalBypassParam (i, inv);
         if (! host.info (i).enabled) host.setEnabled (i, true);
         host.setParam (i, p, (on != inv) ? 1.0 : 0.0);
+        const int vst = bypassCache[fx.getReference (i).guid].vst;
+        if (vst >= 0 && host.getParam (i, vst) >= 0.5) host.setParam (i, vst, 0.0);       // une seule façon d'éteindre : la pédale
     }
     else
     {
@@ -1500,7 +1506,10 @@ bool OctopusEngine::fastSwitch (int idx, juce::Array<int>& reload)
     {
         const auto sa = setOf (a.entries[i]), sp = setOf (p.entries[i]);
         if (sa == sp) keep.add (i);
-        else if (roleAt (ci (i)) == Routing::none && usesPedalBypass (ci (i)) && onOf (a, i) != onOf (p, i) && onlySwitchDiffers (sa, sp)) keep.add (i);
+        // (v1.18.143 : potards du preset connus -> réglage exact plus bas ; un potard un peu différent passait inaperçu)
+        else if (roleAt (ci (i)) == Routing::none && usesPedalBypass (ci (i)) && onOf (a, i) != onOf (p, i)
+                 && ! (hasState (p, i) && juce::isPositiveAndBelow (i, p.params.size()) && p.params[i].isNotEmpty())
+                 && onlySwitchDiffers (sa, sp)) keep.add (i);
         // v1.18.107 : Split / Path / Merge (JS d'Octopus) qui ne diffèrent que par leurs curseurs (mute, niveau, pan...) :
         // on règle les curseurs au lieu de recharger l'effet. Recharger un seul effet fait relire toute la piste à REAPER
         // (Ampire et ses captures compris) : c'était ~1 s pour passer d'une voie à l'autre.
@@ -1964,7 +1973,8 @@ void OctopusEngine::fillStates (int idx)
             if (! refresh) continue;
             const auto vals = juce::StringArray::fromTokens (p.params[i], ",", "");
             bool same = vals.size() <= host.numParams (c);
-            for (int k = 0; same && k < vals.size(); ++k) same = std::abs (host.getParam (c, k) - vals[k].getDoubleValue()) < 1e-5;
+            const int vst = usesPedalBypass (c) ? bypassCache[fx.getReference (c).guid].vst : -1;       // remis à zéro par Octopus (v1.18.143)
+            for (int k = 0; same && k < vals.size(); ++k) same = k == vst || std::abs (host.getParam (c, k) - vals[k].getDoubleValue()) < 1e-5;
             if (! same) continue;                                 // réglé à la main depuis : on ne garde rien
             const auto st = readState (c);
             { int m = 0; const auto core = st.isNotEmpty() ? coreOf (st, m) : juce::String(); if (core.isNotEmpty()) knownCore[fx.getReference (c).guid] = core; }
@@ -2005,7 +2015,8 @@ void OctopusEngine::finishOnStates (const Preset& p)
         const int sp = pedalBypassParam (c, inv);
         const bool en = host.info (c).enabled;
         const bool wantEn = sp >= 0 && usesPedalBypass (c) ? true : on;
-        const bool swOk = sp < 0 || ((host.getParam (c, sp) >= 0.5) != inv) == on;
+        const int vst = usesPedalBypass (c) ? bypassCache[fx.getReference (c).guid].vst : -1;
+        const bool swOk = (sp < 0 || ((host.getParam (c, sp) >= 0.5) != inv) == on) && (vst < 0 || host.getParam (c, vst) < 0.5);
         if (en == wantEn && swOk) continue;
         if (sp >= 0) setOn (c, on);
         else host.setEnabled (c, on);
@@ -2111,15 +2122,16 @@ bool OctopusEngine::retune (int chainIndex, const Preset& p, int i)
             const auto vals = juce::StringArray::fromTokens (p.params[i], ",", "");
             bool inv = false;
             const int sw = pedalBypassParam (chainIndex, inv);  // interrupteur de la pédale : posé ensuite (finishOnStates)
+            const int vst = usesPedalBypass (chainIndex) ? bypassCache[guid].vst : -1;       // et le bypass VST3 à côté : jamais rallumé
             bool ok = ! vals.isEmpty() && vals.size() <= host.numParams (chainIndex);
             for (int k = 0; ok && k < vals.size(); ++k)
             {
-                if (k == sw) continue;
+                if (k == sw || k == vst) continue;
                 const double v = vals[k].getDoubleValue();
                 if (std::abs (host.getParam (chainIndex, k) - v) > 1e-7) host.setParam (chainIndex, k, v);
             }
             for (int k = 0; ok && k < vals.size(); ++k)
-                if (k != sw) ok = std::abs (host.getParam (chainIndex, k) - vals[k].getDoubleValue()) < 1e-4;
+                if (k != sw && k != vst) ok = std::abs (host.getParam (chainIndex, k) - vals[k].getDoubleValue()) < 1e-4;
             if (ok) { knownCore[guid] = want; return true; }
         }
         knownCore.erase (guid);
