@@ -3,3 +3,4 @@ simbuild/
 *.user
 .DS_Store
 docs/*.pdf
+design/shots/

@@ -18,3 +18,12 @@ target_compile_definitions(OctopusRender PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CUR
   JUCE_USE_XRANDR=0 JUCE_USE_XINERAMA=0 JUCE_USE_XCURSOR=0 JucePlugin_Name="Octopus" JucePlugin_VersionString="${OCTO_VER}" JucePlugin_Build_VST3=0
   JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1 OCTOPUS_DEMO_ONLY=1)
 target_link_libraries(OctopusRender PRIVATE OctopusAssets juce::juce_audio_utils juce::juce_recommended_config_flags)
+
+# captures de la notice : OctopusNotice <dossier> (design/shots), puis python3 tools/manual.py
+juce_add_console_app(OctopusNotice PRODUCT_NAME "OctopusNotice")
+target_sources(OctopusNotice PRIVATE notice.cpp ${W}/PluginProcessor.cpp ${W}/PluginEditor.cpp ${W}/OctopusEngine.cpp ${W}/WindowMinSize.cpp)
+target_include_directories(OctopusNotice PRIVATE ${W})
+target_compile_definitions(OctopusNotice PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_ALSA=0 JUCE_JACK=0
+  JUCE_USE_XRANDR=0 JUCE_USE_XINERAMA=0 JUCE_USE_XCURSOR=0 JucePlugin_Name="Octopus" JucePlugin_VersionString="${OCTO_VER}" JucePlugin_Build_VST3=0
+  JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1 OCTOPUS_DEMO_ONLY=1)
+target_link_libraries(OctopusNotice PRIVATE OctopusAssets juce::juce_audio_utils juce::juce_recommended_config_flags)
