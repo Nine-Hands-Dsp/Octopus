@@ -1479,7 +1479,7 @@ int main()
         // pédalier pris d'office : trois entrées « FootCtrl » ici -> aucun choix à sa place
         {
             const auto f = OctoSettings::file(); const bool ex = f.existsAsFile(); const auto before2 = f.loadFileAsString();
-            f.deleteFile();
+            OctoSettings::commit (juce::XmlElement ("OctopusSettings"));      // utilisateur neuf : aucun réglage
             OctopusEngine e6 (b6); e6.refreshNow(); e6.syncMidiTrack (false);
             check (! OctoSettings::hasText ("midiInput"), "plusieurs entrées du pédalier : Octopus ne choisit pas");
             gMidiInputs = { "Arturia KeyStep 37", "FootCtrlPlus" };
@@ -1493,6 +1493,7 @@ int main()
             const bool okC = c.size() == 2 && c[30] == "Noize" && c[31] == "a=b";
             PedalCc::setCustom (31, "");
             check (okC && PedalCc::custom().size() == 1, "noms tapés : enregistrés dans les réglages communs, vide = effacé");
+            OctoSettings::commit (juce::XmlElement ("OctopusSettings"));
             if (ex) f.replaceWithText (before2); else f.deleteFile();
             gMidiInputs = { "FootCtrlPlus-bt", "Arturia KeyStep 37", "FootCtrlPlus" };
         }
