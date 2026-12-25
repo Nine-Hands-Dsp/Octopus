@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <map>
 #include <juce_core/juce_core.h>
 #include "ChainChunk.h"
@@ -144,8 +145,9 @@ public:
     virtual void midiNames (const std::map<int, juce::String>& /*names*/, int /*force*/ = -1) {}
     // v1.18.139 : fenêtre MIDI ouverte sur un objet de la piste MIDI -> seules les lignes CC du pédalier sont affichées
     virtual void midiEditorSync() {}
-    // v1.18.139 : script et bouton « Pédales » de la fenêtre MIDI, installés une fois par REAPER ; message à afficher ou vide
-    struct MidiButton { juce::String script; juce::MemoryBlock icon100, icon150, icon200; };
+    // v1.18.139 / v1.19.2 : scripts et boutons Batterie / Piano / CC de la fenêtre MIDI, installés une fois par REAPER ;
+    // message à afficher ou vide. scripts : nom du fichier -> texte ; icons : nom -> images 100, 150, 200 %
+    struct MidiButton { std::map<juce::String, juce::String> scripts; std::map<juce::String, std::array<juce::MemoryBlock, 3>> icons; };
     virtual juce::String installMidiButton (const MidiButton&) { return {}; }
     virtual void cleanOrphans() {}                                          // v1.18.135 : pistes cachées d'un Octopus disparu
 

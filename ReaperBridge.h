@@ -132,10 +132,25 @@ private:
     void deleteOwnTrack (void* tr);
     void* midiCache = nullptr;
     void* midiTrackPtr();
-    juce::String lanesItem;                             // v1.18.139 : objet MIDI déjà traité depuis son ouverture
-    void* lanesTake = nullptr;                          // v1.18.139 : prise de la fenêtre MIDI déjà traitée
-    int pedalCmd = 0;                                    // action du bouton « Pédales » (section fenêtre MIDI)
-    void setPedalButton (bool on);
+    // v1.19.2 : fenêtre MIDI de REAPER, une seule pour tous les Octopus du projet (thread de l'interface)
+    struct MidiView
+    {
+        juce::String item;                              // objet déjà traité depuis son ouverture
+        void* take = nullptr;
+        int kind = 0;                                   // 0 fermée, 1 vue CC, 2 vue notes
+        juce::SortedSet<int> pedal;                     // CC du pédalier déjà vus
+        juce::StringArray normal;                       // lignes du dernier objet ordinaire
+        int cmd[3] {};                                  // boutons CC, batterie, piano (section fenêtre MIDI)
+        int lit = -1;                                   // état des boutons (3 bits), -1 = à écrire
+        double polled = 0.0, cleanAt = 0.0;
+        int height = 0;                                 // hauteur utile de la fenêtre, donnée aux boutons
+    };
+    static MidiView& midiView() { static MidiView v; return v; }
+    juce::String itemExt (void* item, const char* key);
+    void setItemExt (void* item, const char* key, const juce::String& v);
+    void midiButtons (void* item, void* editor);
+    int midiEditorHeight (void* editor);
+    void cleanMidiDefaults();
     bool midiFolderOnly();
     bool repairMidiFolder (void* tr);
     juce::String ownerOf (void* tr);                    // v1.18.135 : Octopus propriétaire d'une piste cachée

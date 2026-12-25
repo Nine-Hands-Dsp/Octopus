@@ -10,7 +10,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${W}/CMakeLists.t
 juce_add_binary_data(OctopusAssets SOURCES
   ${W}/background.png ${W}/fs_off.png ${W}/fs_on.png ${W}/design/logo_octopus_blanc.png
   ${W}/fonts/Poppins-Regular.ttf ${W}/fonts/Poppins-Medium.ttf ${W}/fonts/Poppins-Bold.ttf ${W}/fonts/IBMPlexMono-SemiBold.ttf
-  ${W}/reaper/NH_Pedales_CC.lua ${W}/reaper/nh_pedales_cc.png ${W}/reaper/nh_pedales_cc_150.png ${W}/reaper/nh_pedales_cc_200.png)
+  ${W}/reaper/NH_Midi_Vue.lua ${W}/reaper/NH_Pedales_CC.lua ${W}/reaper/NH_Mode_Drum.lua ${W}/reaper/NH_Mode_Piano.lua
+  ${W}/reaper/nh_pedales_cc.png ${W}/reaper/nh_pedales_cc_150.png ${W}/reaper/nh_pedales_cc_200.png ${W}/reaper/nh_mode_drum.png ${W}/reaper/nh_mode_drum_150.png ${W}/reaper/nh_mode_drum_200.png ${W}/reaper/nh_mode_piano.png ${W}/reaper/nh_mode_piano_150.png ${W}/reaper/nh_mode_piano_200.png)
 juce_add_console_app(OctopusRender PRODUCT_NAME "OctopusRender")
 target_sources(OctopusRender PRIVATE main.cpp ${W}/PluginProcessor.cpp ${W}/PluginEditor.cpp ${W}/OctopusEngine.cpp ${W}/WindowMinSize.cpp)
 target_include_directories(OctopusRender PRIVATE ${W})

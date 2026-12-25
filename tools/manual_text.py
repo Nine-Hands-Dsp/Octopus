@@ -167,13 +167,19 @@ def story():
         "<b>Clear one MIDI assignment</b> efface une seule attribution, sans toucher aux autres.",
         "<b>Chocolate pedal : CubeSuite profiles</b> charge un profil .fcp dans un pédalier M-VAVE Chocolate Plus, sans ouvrir CubeSuite."))
     add(H2("Enregistrer les appuis avec la prise"))
-    add(P("Quand la piste est armée, la piste <b>Octopus MIDI</b> (cachée dans le dossier de la piste guitare) enregistre vos appuis. À la relecture, les changements de preset et les effets tenus au pied reviennent au même moment. Vous pouvez les retoucher dans l'éditeur MIDI de REAPER, où chaque ligne porte le nom de sa commande."))
+    add(P("Quand la piste est armée, la piste <b>Octopus MIDI</b> (cachée dans le dossier de la piste guitare) enregistre vos appuis. À la relecture, les changements de preset et les effets tenus au pied reviennent au même moment. Vous pouvez les retoucher dans la fenêtre MIDI de REAPER, où chaque ligne porte le nom de sa commande."))
+    add(H2("Fenêtre MIDI de REAPER"))
+    add(P("Octopus ajoute trois boutons à la fin de la barre d'outils de cette fenêtre. Relancez REAPER une fois après l'installation pour les voir."))
+    f.extend(ul("<b>Batterie</b> : notes nommées, seulement les lignes utilisées. <b>Piano</b> : piano roll complet.",
+        "<b>CC</b> : les lignes CC de l'objet en plein écran. Un nouveau clic revient aux notes.",
+        "La piste Octopus MIDI s'ouvre directement sur ses lignes CC, les autres pistes sur leurs notes."))
     # ------------------------------------------------------------------ 14
     add(H1("14. Couleurs et fenêtre"))
     add(side([H2("Couleurs et halo"), P("Clic droit sur un footswitch &gt; <b>Color &amp; Glow</b> : couleurs rapides, vos propres couleurs, teinte, saturation, luminosité, et <b>GLOW</b> pour la force du halo. Un clic sur le code permet de taper une couleur exacte."),
         P("La couleur d'un footswitch vaut pour toutes les banks. Pour donner une couleur à un seul preset, cliquez sur son étiquette en haut à gauche.")], crop("colour", 503, 209, 888, 586), 0.40))
     add(H2("Taille de la fenêtre"))
-    add(P("Clic droit hors de l'écran &gt; <b>Plugin size</b> : <b>60 %</b>, <b>75 %</b> ou <b>100 %</b>. <b>Default size (new windows)</b> choisit la taille de toutes les fenêtres d'Octopus. Le coin en bas à droite agrandit librement la fenêtre ; elle ne descend pas sous 60 %. <b>Glow intensity</b> règle la lumière des footswitchs : 25, 50, 75 ou 100 %."))
+    add(P("Clic droit hors de l'écran &gt; <b>Plugin Size</b> : <b>60 %</b>, <b>75 %</b> ou <b>100 %</b>. Le coin en bas à droite agrandit librement la fenêtre ; elle ne descend pas sous 60 %. La taille choisie est enregistrée avec le projet."))
+    add(P("<b>Default Size</b> choisit la taille par défaut d'Octopus (<b>This Plugin</b>) ou de tous les plugins NINE HANDS | DSP (<b>All My Plugins</b>). <b>Glow Intensity</b> règle la lumière des footswitchs : 25, 50, 75 ou 100 %."))
     # ------------------------------------------------------------------ 15
     add(PageBreak())
     add(H1("15. Conseils"))

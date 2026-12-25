@@ -141,6 +141,8 @@ struct ReaperBridge::Api
     const char* (*GetExtState) (const char* section, const char* key) = nullptr;
     void  (*SetExtState) (const char* section, const char* key, const char* value, bool persist) = nullptr;
     bool  (*SetToggleCommandState) (int section, int cmd, int state) = nullptr;
+    int   (*GetToggleCommandStateEx) (int section, int cmd) = nullptr;                              // v1.19.2
+    const char* (*get_ini_file)() = nullptr;
     void  (*RefreshToolbar2) (int section, int cmd) = nullptr;
     int   (*GetNumMIDIInputs)() = nullptr;                                                       // v1.18.134
     bool  (*GetLastTouchedFX) (int* tracknumber, int* fxnumber, int* paramnumber) = nullptr;      // v1.19.0
@@ -273,6 +275,8 @@ void ReaperBridge::resolve()
     getApi (reaper, a.GetExtState, "GetExtState");
     getApi (reaper, a.SetExtState, "SetExtState");
     getApi (reaper, a.SetToggleCommandState, "SetToggleCommandState");
+    getApi (reaper, a.GetToggleCommandStateEx, "GetToggleCommandStateEx");
+    getApi (reaper, a.get_ini_file, "get_ini_file");
     getApi (reaper, a.RefreshToolbar2, "RefreshToolbar2");
     getApi (reaper, a.GetMIDIInputName, "GetMIDIInputName");
     getApi (reaper, a.GetLastTouchedFX, "GetLastTouchedFX");
@@ -1546,37 +1550,119 @@ void ReaperBridge::midiNames (const std::map<int, juce::String>& names, int forc
     if (now != ext) setTrackExt (tr, "nh_octopus_cc", now);
 }
 
-void ReaperBridge::setPedalButton (bool on)
+juce::String ReaperBridge::itemExt (void* item, const char* key)
 {
-    if (pedalCmd == 0 || api->SetToggleCommandState == nullptr) return;
-    api->SetToggleCommandState (32060, pedalCmd, on ? 1 : 0);
-    if (api->RefreshToolbar2 != nullptr) api->RefreshToolbar2 (32060, pedalCmd);
+    if (api->GetSetMediaItemInfo_String == nullptr || item == nullptr) return {};
+    char buf[2048] = {};
+    return api->GetSetMediaItemInfo_String (item, (juce::String ("P_EXT:") + key).toRawUTF8(), buf, false) ? utf8 (buf) : juce::String();
 }
 
-// Appelé souvent (presque rien à faire tant que la fenêtre MIDI ne change pas d'objet). À l'ouverture d'un objet de la
-// piste MIDI, seules les lignes des CC enregistrés sont affichées. Ensuite l'utilisateur fait ce qu'il veut de la fenêtre.
+void ReaperBridge::setItemExt (void* item, const char* key, const juce::String& v)
+{
+    if (api->GetSetMediaItemInfo_String == nullptr || item == nullptr) return;
+    juce::HeapBlock<char> buf ((size_t) v.getNumBytesAsUTF8() + 1, true);
+    v.copyToUTF8 (buf.get(), (size_t) v.getNumBytesAsUTF8() + 1);
+    api->GetSetMediaItemInfo_String (item, (juce::String ("P_EXT:") + key).toRawUTF8(), buf.get(), true);
+}
+
+// Boutons CC / batterie / piano : un seul allumé à la fois, d'après ce que montre la fenêtre (elle peut aussi être changée
+// par les menus de REAPER). Lecture légère, dix fois par seconde au plus pour tous les Octopus.
+int ReaperBridge::midiEditorHeight (void* editor)
+{
+   #if JUCE_WINDOWS
+    RECT rc {};
+    if (editor != nullptr && ::GetClientRect (static_cast<HWND> (editor), &rc) != 0) return (int) (rc.bottom - rc.top);
+   #else
+    juce::ignoreUnused (editor);
+   #endif
+    return 0;
+}
+
+void ReaperBridge::midiButtons (void* item, void* editor)
+{
+    auto& mv = midiView();
+    const double now = nowMs();
+    if (mv.lit >= 0 && now - mv.polled < 90.0) return;
+    mv.polled = now;
+    const bool cc = item != nullptr && itemExt (item, "nh_cc_view") == "1";
+    if (item != nullptr) mv.kind = cc ? 1 : 2;
+    if (const int h = midiEditorHeight (editor); h > 0 && h != mv.height && api->SetExtState != nullptr)
+    {
+        mv.height = h;
+        api->SetExtState ("NH_Octopus", "view", juce::String (h).toRawUTF8(), false);
+    }
+    if (api->SetToggleCommandState == nullptr || mv.cmd[0] == 0) return;
+    auto on = [&] (int c) { return item != nullptr && ! cc && api->GetToggleCommandStateEx != nullptr && api->GetToggleCommandStateEx (32060, c) == 1; };
+    const int lit = (cc ? 1 : 0) | (on (40043) ? 2 : 0) | (on (40042) ? 4 : 0);
+    if (lit == mv.lit) return;
+    mv.lit = lit;
+    for (int i = 0; i < 3; ++i)
+        if (mv.cmd[i] != 0)
+        {
+            api->SetToggleCommandState (32060, mv.cmd[i], (lit >> i) & 1);
+            if (api->RefreshToolbar2 != nullptr) api->RefreshToolbar2 (32060, mv.cmd[i]);
+        }
+}
+
+// Fenêtre MIDI fermée sur la vue CC : REAPER note ces lignes comme réglage de départ du prochain objet MIDI, y compris dans
+// un projet sans Octopus. On y remet la ligne de vélocité.
+void ReaperBridge::cleanMidiDefaults()
+{
+   #if JUCE_WINDOWS
+    if (api->get_ini_file == nullptr) return;
+    const juce::File ini (utf8 (api->get_ini_file()));
+    if (! ini.existsAsFile()) return;
+    const auto path = ini.getFullPathName();
+    const wchar_t* f = path.toWideCharPointer();
+    const int n = juce::jlimit (0, 32, (int) ::GetPrivateProfileIntW (L"midiedit", L"numlanes", 0, f));
+    bool pedal = false;
+    for (int i = 0; i < n && ! pedal; ++i)
+    {
+        wchar_t v[128] = {};
+        ::GetPrivateProfileStringW (L"midiedit", ("lane" + juce::String (i)).toWideCharPointer(), L"", v, 127, f);
+        pedal = MidiLanes::iniLaneIsPedal (juce::String (v), midiView().pedal);
+    }
+    if (! pedal) return;
+    ::WritePrivateProfileStringW (L"midiedit", L"numlanes", L"1", f);
+    ::WritePrivateProfileStringW (L"midiedit", L"lane0", L"100 -1 0", f);
+   #endif
+}
+
+// Appelé souvent (presque rien à faire tant que la fenêtre MIDI ne change pas d'objet).
+//   objet de la piste « Octopus MIDI » : vue CC, seulement les lignes des CC enregistrés, en grand ;
+//   tout autre objet MIDI              : vue notes (piano roll ou batterie), jamais avec les lignes du pédalier.
+// Ensuite l'utilisateur fait ce qu'il veut de la fenêtre (boutons CC, batterie, piano).
 void ReaperBridge::midiEditorSync()
 {
     if (api->MIDIEditor_GetActive == nullptr || api->MIDIEditor_GetTake == nullptr || api->GetMediaItemTake_Item == nullptr
         || api->GetMediaItem_Track == nullptr || api->GetItemStateChunk == nullptr || api->SetItemStateChunk == nullptr) return;
+    auto& mv = midiView();
     auto* ed = api->MIDIEditor_GetActive();
     auto* take = ed != nullptr ? api->MIDIEditor_GetTake (ed) : nullptr;
-    if (take == nullptr) { lanesTake = nullptr; lanesItem = {}; return; }
-    if (take == lanesTake) return;
+    if (take == nullptr)
+    {
+        if (mv.kind == 1) mv.cleanAt = nowMs() + 700.0;                                            // REAPER écrit ses réglages en fermant
+        mv.item = {}; mv.take = nullptr; mv.kind = 0;
+        if (mv.cleanAt > 0.0 && nowMs() > mv.cleanAt) { mv.cleanAt = 0.0; cleanMidiDefaults(); }
+        return;
+    }
+    if (take == mv.take) { midiButtons (api->GetMediaItemTake_Item (take), ed); return; }
     if (! ready() || selfGuid.isEmpty()) return;
     if (api->GetPlayStateEx != nullptr && (api->GetPlayStateEx (project) & 4) != 0) return;     // jamais pendant une prise
-    lanesTake = take;
     if (api->ValidatePtr2 != nullptr && ! api->ValidatePtr2 (project, take, "MediaItem_Take*")) return;
     auto* item = api->GetMediaItemTake_Item (take);
     auto* tr = item != nullptr ? api->GetMediaItem_Track (item) : nullptr;
     if (tr == nullptr) return;
-    // même objet, prise recréée par REAPER (état de l'objet réécrit par le bouton « Pédales », annulation...) : ne rien
-    // refaire, sinon les lignes que l'utilisateur vient de fermer se rouvriraient aussitôt
+    const auto owner = trackExt (tr, "nh_octopus_midi");
+    const bool octo = owner.isNotEmpty();
+    if (octo && owner != selfGuid) return;                                                          // piste d'un autre Octopus : il s'en charge
+    // même objet, prise recréée par REAPER (état de l'objet réécrit par un bouton, annulation...) : ne rien refaire,
+    // sinon les lignes que l'utilisateur vient de fermer se rouvriraient aussitôt
     juce::String id;
     if (api->GetSetMediaItemInfo_String != nullptr) { char buf[128] = {}; if (api->GetSetMediaItemInfo_String (item, "GUID", buf, false)) id = utf8 (buf); }
-    if (id.isNotEmpty() && id == lanesItem) return;
-    lanesItem = id;
-    if (trackExt (tr, "nh_octopus_midi") != selfGuid) return;
+    if (id.isNotEmpty() && id == mv.item) { mv.take = take; mv.lit = -1; midiButtons (item, ed); return; }
+    const int before = mv.item.isNotEmpty() ? mv.kind : 0;                                       // objet quitté dans la même fenêtre
+    mv.take = take; mv.item = id; mv.lit = -1;
 
     juce::String chunk;
     for (int size = 1 << 18; size <= (1 << 26) && chunk.isEmpty(); size <<= 2)
@@ -1586,71 +1672,103 @@ void ReaperBridge::midiEditorSync()
         if (const auto len = strnlen (buf.get(), (size_t) size); (int) len < size - 1)
             chunk = juce::String (juce::CharPointer_UTF8 (buf.get()), len);
     }
-    int view = 0;
-   #if JUCE_WINDOWS
-    { RECT rc {}; if (::GetClientRect (static_cast<HWND> (ed), &rc) != 0) view = (int) (rc.bottom - rc.top); }
-   #endif
-    // noms des lignes illisibles avec certains thèmes (gris foncé sur gris foncé) : éclaircis, en mémoire seulement
-    if (api->GetThemeColor != nullptr && api->SetThemeColor != nullptr && api->ColorFromNative != nullptr && api->ColorToNative != nullptr)
+    if (chunk.isEmpty() || ! chunk.contains ("<SOURCE MIDI")) { midiButtons (item, ed); return; }
+    const int view = midiEditorHeight (ed);
+    bool zoom = false, write = false;
+    if (octo)
     {
-        auto luma = [this] (const char* k) { int r = 0, g = 0, b = 0; api->ColorFromNative (api->GetThemeColor (k, 0), &r, &g, &b); return 0.3 * r + 0.59 * g + 0.11 * b; };
-        const double bg = luma ("midi_ccbut");
-        if (bg < 128.0 && std::abs (luma ("midi_ccbut_text") - bg) < 60.0)
-            for (auto* k : { "midi_ccbut_text", "midi_ccbut_arrow" }) api->SetThemeColor (k, api->ColorToNative (236, 238, 242), 0);
+        const auto used = MidiLanes::usedCcs (chunk);
+        if (used.isEmpty()) { midiButtons (item, ed); return; }
+        mv.pedal.addSet (used);
+        // noms des lignes illisibles avec certains thèmes (gris foncé sur gris foncé) : éclaircis, en mémoire seulement
+        if (api->GetThemeColor != nullptr && api->SetThemeColor != nullptr && api->ColorFromNative != nullptr && api->ColorToNative != nullptr)
+        {
+            auto luma = [this] (const char* k) { int r = 0, g = 0, b = 0; api->ColorFromNative (api->GetThemeColor (k, 0), &r, &g, &b); return 0.3 * r + 0.59 * g + 0.11 * b; };
+            const double bg = luma ("midi_ccbut");
+            if (bg < 128.0 && std::abs (luma ("midi_ccbut_text") - bg) < 60.0)
+                for (auto* k : { "midi_ccbut_text", "midi_ccbut_arrow" }) api->SetThemeColor (k, api->ColorToNative (236, 238, 242), 0);
+        }
+        zoom = MidiLanes::showUsed (chunk, view);
+        write = zoom || before == 2;                       // fenêtre restée ouverte : REAPER peut garder les lignes de l'objet quitté
     }
-    if (chunk.isEmpty() || ! MidiLanes::showUsed (chunk, view)) { setPedalButton (chunk.isNotEmpty()); return; }
-    api->SetItemStateChunk (item, chunk.toRawUTF8(), false);
-    if (api->MIDIEditor_OnCommand != nullptr) api->MIDIEditor_OnCommand (ed, 40466);                // View: Zoom to content
-    lanesTake = api->MIDIEditor_GetTake (ed);                                                        // la prise a pu être recréée
-    setPedalButton (true);
+    else
+    {
+        for (int i = 0, n = api->CountTracks (project); i < n; ++i)                              // CC nommés de tous les Octopus du projet
+            if (auto* t = api->GetTrack (project, i); t != nullptr && trackExt (t, "nh_octopus_midi").isNotEmpty())
+                for (auto& c : juce::StringArray::fromTokens (trackExt (t, "nh_octopus_cc"), "|", ""))
+                    if (c.containsChar ('=')) mv.pedal.add (c.getIntValue());
+        const bool ccView = itemExt (item, "nh_cc_view") == "1";
+        juce::StringArray back = juce::StringArray::fromTokens (ccView ? itemExt (item, "nh_lanes") : juce::String(), "|", "");
+        back.removeEmptyStrings();
+        bool fixed = false;
+        const bool changed = MidiLanes::showNotes (chunk, view, mv.pedal, mv.normal, ccView, back, fixed);
+        write = changed || before == 1;
+        zoom = fixed || (changed && before == 1);
+        if (const auto l = MidiLanes::linesOf (chunk); true)
+            if (const auto src = MidiLanes::sources (l); ! src.isEmpty()) mv.normal = MidiLanes::lanesOf (l, src.getFirst());
+    }
+    if (write) api->SetItemStateChunk (item, chunk.toRawUTF8(), false);
+    if (const bool marked = itemExt (item, "nh_cc_view") == "1"; marked != octo) setItemExt (item, "nh_cc_view", octo ? "1" : "0");
+    if (zoom && api->MIDIEditor_OnCommand != nullptr) api->MIDIEditor_OnCommand (ed, 40466);       // View: Zoom to content
+    mv.take = api->MIDIEditor_GetTake (ed);                                                         // la prise a pu être recréée
+    midiButtons (item, ed);
 }
 
-// Script + icônes copiés dans le dossier de REAPER, action enregistrée, bouton ajouté à la fin de la barre d'outils MIDI.
-// Une seule fois par installation de REAPER (retenu dans ses propres réglages) : un bouton retiré ne revient pas.
+// Scripts + icônes copiés dans le dossier de REAPER, actions enregistrées, trois boutons (batterie, piano, CC) dans la barre
+// d'outils MIDI. Une seule fois par installation de REAPER (retenu dans ses propres réglages) : un bouton retiré ne revient pas.
 juce::String ReaperBridge::installMidiButton (const MidiButton& b)
 {
     static const char* const kSection = "NH_Octopus";
-    static const char* const kVersion = "2";                          // à augmenter quand le script change
+    static const char* const kVersion = "3";                          // à augmenter quand un script change
+    static const char* const kEntry[3] = { "NH_Pedales_CC.lua", "NH_Mode_Drum.lua", "NH_Mode_Piano.lua" };
     if (api->GetResourcePath == nullptr || api->AddRemoveReaScript == nullptr || api->ReverseNamedCommandLookup == nullptr
-        || api->GetExtState == nullptr || api->SetExtState == nullptr || b.script.isEmpty()) return {};
+        || api->GetExtState == nullptr || api->SetExtState == nullptr || b.scripts.empty()) return {};
     const juce::File root (utf8 (api->GetResourcePath()));
     if (! root.isDirectory()) return {};
-    const auto script = root.getChildFile ("Scripts").getChildFile ("NINE HANDS").getChildFile ("NH_Pedales_CC.lua");
+    const auto dir = root.getChildFile ("Scripts").getChildFile ("NINE HANDS");
     const auto had = utf8 (api->GetExtState (kSection, "pedales"));
-    if (had != kVersion || ! script.existsAsFile())
+    bool missing = false;
+    for (auto& [n, t] : b.scripts) missing = missing || ! dir.getChildFile (n).existsAsFile();
+    if (had != kVersion || missing)
     {
-        script.getParentDirectory().createDirectory();
-        if (! script.replaceWithData (b.script.toRawUTF8(), b.script.getNumBytesAsUTF8())) return {};
-        auto icon = [&] (const char* sub, const juce::MemoryBlock& m)
-        {
-            auto d = root.getChildFile ("Data").getChildFile ("toolbar_icons");
-            if (*sub != 0) d = d.getChildFile (sub);
-            d.createDirectory();
-            d.getChildFile ("nh_pedales_cc.png").replaceWithData (m.getData(), m.getSize());
-        };
-        icon ("", b.icon100); icon ("150", b.icon150); icon ("200", b.icon200);
+        dir.createDirectory();
+        for (auto& [n, t] : b.scripts) if (! dir.getChildFile (n).replaceWithData (t.toRawUTF8(), t.getNumBytesAsUTF8())) return {};
+        static const char* const kSub[3] = { "", "150", "200" };
+        for (auto& [n, sizes] : b.icons)
+            for (int k = 0; k < 3; ++k)
+            {
+                auto d = root.getChildFile ("Data").getChildFile ("toolbar_icons");
+                if (k > 0) d = d.getChildFile (kSub[k]);
+                d.createDirectory();
+                d.getChildFile (n).replaceWithData (sizes[(size_t) k].getData(), sizes[(size_t) k].getSize());
+            }
     }
     // l'enregistrement d'une action déjà connue rend simplement son numéro
-    pedalCmd = api->AddRemoveReaScript (true, 32060, script.getFullPathName().toRawUTF8(), true);
-    if (pedalCmd == 0) return {};
+    auto& mv = midiView();
+    juce::StringArray cmds;
+    for (int i = 0; i < 3; ++i)
+    {
+        mv.cmd[i] = api->AddRemoveReaScript (true, 32060, dir.getChildFile (kEntry[i]).getFullPathName().toRawUTF8(), i == 2);
+        const auto c = mv.cmd[i] != 0 ? utf8 (api->ReverseNamedCommandLookup (mv.cmd[i])) : juce::String();
+        if (c.isEmpty()) { mv.cmd[i] = 0; return {}; }
+        cmds.add ("_" + c);
+    }
+    mv.lit = -1;
+    if (const auto t = cmds.joinIntoString ("|"); utf8 (api->GetExtState (kSection, "cmds")) != t) api->SetExtState (kSection, "cmds", t.toRawUTF8(), true);
     if (had == kVersion) return {};
     juce::String msg;
-    if (had.isEmpty())                                                 // première fois : bouton
+    const auto ini = root.getChildFile ("reaper-menu.ini");
+    juce::MemoryBlock raw;
+    ini.loadFileAsData (raw);
+    juce::String txt (juce::CharPointer_UTF8 (static_cast<const char*> (raw.getData())), raw.getSize());
+    if ((raw.isEmpty() || juce::CharPointer_UTF8::isValidString (static_cast<const char*> (raw.getData()), (int) raw.getSize()))
+        && MidiLanes::addToolbarButtons (txt, { cmds[0], cmds[1], cmds[2] }, root.getChildFile ("reaper-kb.ini").loadFileAsString(), had.isEmpty()))
     {
-        const auto cmd = utf8 (api->ReverseNamedCommandLookup (pedalCmd));
-        const auto ini = root.getChildFile ("reaper-menu.ini");
-        juce::MemoryBlock raw;
-        ini.loadFileAsData (raw);
-        juce::String txt (juce::CharPointer_UTF8 (static_cast<const char*> (raw.getData())), raw.getSize());
-        if (cmd.isNotEmpty() && (raw.isEmpty() || juce::CharPointer_UTF8::isValidString (static_cast<const char*> (raw.getData()), (int) raw.getSize()))
-            && MidiLanes::addToolbarButton (txt, "_" + cmd))
-        {
-            if (! raw.isEmpty())                                      // l'ancienne barre d'outils est gardée à côté
-                if (const auto bak = root.getChildFile ("reaper-menu.ini.before-octopus"); ! bak.existsAsFile()) bak.replaceWithData (raw.getData(), raw.getSize());
-            if (ini.replaceWithData (txt.toRawUTF8(), txt.getNumBytesAsUTF8()))
-                msg = "MIDI editor : pedal button installed, restart REAPER once to see it";
-            else return {};                                            // nouvel essai au prochain lancement
-        }
+        if (! raw.isEmpty())                                          // l'ancienne barre d'outils est gardée à côté
+            if (const auto bak = root.getChildFile (had.isEmpty() ? "reaper-menu.ini.before-octopus" : "reaper-menu.ini.before-octopus-3"); ! bak.existsAsFile()) bak.replaceWithData (raw.getData(), raw.getSize());
+        if (ini.replaceWithData (txt.toRawUTF8(), txt.getNumBytesAsUTF8()))
+            msg = "MIDI editor : Drum, Piano and CC buttons installed, restart REAPER once to see them";
+        else return {};                                                // nouvel essai au prochain lancement
     }
     api->SetExtState (kSection, "pedales", kVersion, true);
     return msg;

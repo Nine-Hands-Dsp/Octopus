@@ -575,10 +575,15 @@ void OctopusProcessor::timerCallback()
     {
         midiButtonDone = true;
         ChainHost::MidiButton b;
-        b.script = juce::String (juce::CharPointer_UTF8 (BinaryData::NH_Pedales_CC_lua), (size_t) BinaryData::NH_Pedales_CC_luaSize);
-        b.icon100.append (BinaryData::nh_pedales_cc_png, (size_t) BinaryData::nh_pedales_cc_pngSize);
-        b.icon150.append (BinaryData::nh_pedales_cc_150_png, (size_t) BinaryData::nh_pedales_cc_150_pngSize);
-        b.icon200.append (BinaryData::nh_pedales_cc_200_png, (size_t) BinaryData::nh_pedales_cc_200_pngSize);
+        auto script = [&] (const char* n, const char* d, int s) { b.scripts[n] = juce::String (juce::CharPointer_UTF8 (d), (size_t) s); };
+        auto icon = [&] (const char* n, int k, const char* d, int s) { b.icons[n][(size_t) k].append (d, (size_t) s); };
+       #define NH_LUA(n) script (#n ".lua", BinaryData::n##_lua, BinaryData::n##_luaSize)
+       #define NH_ICON(n) icon (#n ".png", 0, BinaryData::n##_png, BinaryData::n##_pngSize); icon (#n ".png", 1, BinaryData::n##_150_png, BinaryData::n##_150_pngSize); \
+                          icon (#n ".png", 2, BinaryData::n##_200_png, BinaryData::n##_200_pngSize)
+        NH_LUA (NH_Midi_Vue); NH_LUA (NH_Pedales_CC); NH_LUA (NH_Mode_Drum); NH_LUA (NH_Mode_Piano);
+        NH_ICON (nh_pedales_cc); NH_ICON (nh_mode_drum); NH_ICON (nh_mode_piano);
+       #undef NH_LUA
+       #undef NH_ICON
         if (const auto m = bridge->installMidiButton (b); m.isNotEmpty()) engine->say (m, 12000.0);
     }
    #endif

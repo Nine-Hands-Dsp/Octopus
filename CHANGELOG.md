@@ -1,5 +1,10 @@
 # Octopus — changelog
 
+## 1.20.1 (25 déc. 2026)
+- Fenêtre MIDI de REAPER : les lignes CC en grand ne s'ouvrent d'elles-mêmes que pour la piste « Octopus MIDI ». Les autres objets MIDI (batterie, clavier…) s'ouvrent sur leurs notes, en piano roll ou en batterie. Un objet déjà enregistré avec les lignes du pédalier est réparé à son ouverture, ses notes et ses propres lignes CC sont gardées.
+- Fenêtre MIDI de REAPER : trois boutons installés par Octopus, dont un seul est allumé à la fois. Batterie : notes nommées. Piano : piano roll. CC : lignes CC de l'objet en plein écran ; un nouveau clic revient aux notes, avec les lignes d'avant.
+- Des actions personnelles équivalentes déjà présentes dans la barre d'outils sont remplacées à leur place. REAPER est à relancer une fois pour voir les boutons.
+
 ## 1.20.0 (25 déc. 2026)
 - La fenêtre s'ouvre tout de suite à la bonne taille : la taille par défaut choisie, jamais une autre avant.
 - Une taille changée dans une fenêtre (menu Plugin Size ou coin tiré à la souris) est gardée, à la taille exacte, et enregistrée avec le projet.
