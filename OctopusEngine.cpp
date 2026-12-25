@@ -2329,7 +2329,7 @@ juce::String OctopusEngine::stateCore (const juce::String& state, int& numParams
     const auto e0 = raw.rfind ("</" + root + ">");
     if (e0 == std::string::npos || e0 < r0) return {};
     std::string xml = raw.substr (r0, e0 - r0);
-    // numéro de version du plugin et taille de sa fenêtre, dans la balise racine
+    // numéro de version du plugin et taille de sa fenêtre (écrite par certaines versions de déc. 2026), dans la balise racine
     for (const std::string name : { " version=\"", " windowSize=\"", " windowSizeAt=\"" })
     {
         const auto v = xml.find (name);

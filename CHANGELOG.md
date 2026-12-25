@@ -1,5 +1,9 @@
 # Octopus — changelog
 
+## 1.20.4 (25 déc. 2026)
+- Une taille de fenêtre changée à la main (menu Plugin Size ou coin tiré à la souris) vaut tant que la session est ouverte, même si la fenêtre est fermée puis rouverte. Elle n'est plus enregistrée : à la réouverture du projet, la fenêtre est à la taille par défaut.
+- Un preset ne retient plus la taille des fenêtres de ses plugins NINE HANDS | DSP : elles s'ouvrent à leur taille par défaut.
+
 ## 1.20.3 (25 déc. 2026)
 - Coin de la fenêtre tiré à la souris : la fenêtre suit exactement la souris. Elle rapetissait toute seule pendant le geste quand un script habille les fenêtres de REAPER.
 

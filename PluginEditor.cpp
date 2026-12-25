@@ -6133,7 +6133,7 @@ OctopusEditor::OctopusEditor (OctopusProcessor& p) : AudioProcessorEditor (&p), 
     setResizeLimits (minW, (int) std::lround ((double) minW * kH / kW), 16384, 16384);
     hostLock.setMinimumSize (minW, (int) std::lround ((double) minW * kH / kW));
     setOpaque (true);
-    // taille de la fenêtre : celle choisie pour elle (enregistrée avec le projet), sinon la taille par défaut ; elle s'ouvre
+    // taille de la fenêtre : celle choisie pour elle (le temps de la session), sinon la taille par défaut ; elle s'ouvre
     // tout de suite à une taille qui tient sur le plus grand écran
     maxW = 0;
     for (auto& d : Desktop::getInstance().getDisplays().displays) maxW = jmax (maxW, widthOn (d.userArea));
@@ -6269,7 +6269,7 @@ void OctopusEditor::keepRatio (bool on)
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (on ? (double) kW / (double) kH : 0.0);
 }
 
-// la fenêtre prend la taille d'Octopus tel qu'il est affiché : c'est elle qui est gardée avec le projet
+// la fenêtre prend la taille d'Octopus tel qu'il est affiché : c'est elle qui est gardée, le temps de la session
 void OctopusEditor::fitWindow()
 {
     const int w = pedalArea().getWidth(), h = (int) std::lround ((double) w * kH / kW);
@@ -6277,7 +6277,6 @@ void OctopusEditor::fitWindow()
     proc.ownSize.clear();                                          // égale à la taille par défaut : la fenêtre la suit
     if (std::abs (w - sizeKeeper.wanted()) > 2) proc.ownSize.choose (w, Time::currentTimeMillis());
     sizeKeeper.notAChoice ([this, w] { setFreeSize (w); });
-    proc.updateHostDisplay (AudioProcessorListener::ChangeDetails().withNonParameterStateChanged (true));
 }
 
 void OctopusEditor::resetRenderer()

@@ -84,7 +84,7 @@ public:
    #endif
     juce::AudioProcessorValueTreeState apvts;
     std::shared_ptr<void> sharedUi;         // v1.18.145 : images et polices des fenêtres, gardées fenêtre fermée
-    NineHandsSize::OwnSize ownSize;         // taille choisie pour cette fenêtre, enregistrée avec le projet
+    NineHandsSize::OwnSize ownSize;         // taille choisie pour cette fenêtre, le temps de la session
 
     static constexpr const char* kTokenId = "octoid";
     static const char* const kTargetIds[OctopusEngine::numTargets];

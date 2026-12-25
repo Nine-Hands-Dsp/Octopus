@@ -765,14 +765,13 @@ void OctopusProcessor::getStateInformation (juce::MemoryBlock& dest)
     juce::String key;
     {
         const juce::ScopedLock sl (stateLock);
-        key << engineGen << "|" << ownSize.size() << "|" << ownSize.chosenAt() << "|" << overrideKey << "|" << overrideName << "|"
+        key << engineGen << "|" << overrideKey << "|" << overrideName << "|"
             << juce::String (tuna::notesToString (overrideNotes)) << "|" << innerMode << "|" << innerRef << "|" << semiIdx.load() << "|"
             << apvts.copyState().toXmlString();
         if (key == stateKey && stateBlob.getSize() > 0) { dest = stateBlob; return; }
     }
     juce::ValueTree root ("OctopusState");
     root.setProperty ("version", 1, nullptr);
-    ownSize.save (root);
     {
         const juce::ScopedLock sl (stateLock);
         root.setProperty ("tuningKey", overrideKey, nullptr);
@@ -805,7 +804,6 @@ void OctopusProcessor::setStateInformation (const void* data, int size)
     juce::GZIPDecompressorInputStream gz (in);
     const auto root = juce::ValueTree::readFromStream (gz);
     if (! root.hasType ("OctopusState")) return;
-    ownSize.load (root);                                         // taille de la fenêtre : seulement à l'ouverture du projet
     {
         const juce::ScopedLock sl (stateLock);
         overrideKey = root["tuningKey"].toString();
