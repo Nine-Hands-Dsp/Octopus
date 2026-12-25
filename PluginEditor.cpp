@@ -6227,16 +6227,22 @@ void OctopusEditor::trackHostWindow()
                 sizeKeeper.notAChoice ([this] { setFreeSize (sizeKeeper.wanted()); });
             }
         }
-        // v1.18.97 : garde-fou, la vue ne doit jamais être plus grande que la place que lui laisse la fenêtre du DAW
-        // (sinon Octopus est rogné) : on la ramène une fois à cette place
+        // v1.18.97 : garde-fou, la vue ne doit pas rester plus grande que la place que lui laisse la fenêtre du DAW (sinon
+        // Octopus est rogné) : on la ramène une fois à cette place. Souris relâchée et seulement si ça dure : pendant un geste
+        // et juste après, l'hôte (ou un script qui habille ses fenêtres) n'a pas fini d'ajuster la sienne ; la réduire à ce
+        // moment-là la faisait rapetisser sans fin
         if (! fillingHost && ! hostLock.hostMaximized())
         {
             int aw = 0, ah = 0;
-            if (hostLock.hostAvailableSize (aw, ah) && aw >= L::kMinW && ah >= minH && (getWidth() > aw + 4 || getHeight() > ah + 4))
+            const bool tooBig = hostLock.hostAvailableSize (aw, ah) && aw >= L::kMinW && ah >= minH && (getWidth() > aw + 4 || getHeight() > ah + 4);
+            const double now = Time::getMillisecondCounterHiRes();
+            if (! tooBig) { lastClamp = {}; tooBigSinceMs = now; }
+            else if (NineHandsSize::mouseButtonDown() || now - lastResizeMs < 400.0) tooBigSinceMs = now;
+            else if (now - tooBigSinceMs > 700.0 && lastClamp != Point<int> (aw, ah))
             {
-                if (lastClamp != Point<int> (aw, ah)) { lastClamp = { aw, ah }; setSize (jmin (getWidth(), aw), jmin (getHeight(), ah)); }
+                lastClamp = { aw, ah };
+                sizeKeeper.notAChoice ([&] { setFreeSize (jmin (aw, (int) ((double) ah * kW / kH))); });
             }
-            else lastClamp = {};
         }
         // bord de la fenêtre tiré à la souris : au relâchement, elle se cale sur Octopus (fenêtre de l'hôte à part ; ancré
         // dans l'hôte, Octopus garde la place qu'on lui donne)

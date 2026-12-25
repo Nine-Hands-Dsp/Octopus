@@ -1,5 +1,8 @@
 # Octopus — changelog
 
+## 1.20.3 (25 déc. 2026)
+- Coin de la fenêtre tiré à la souris : la fenêtre suit exactement la souris. Elle rapetissait toute seule pendant le geste quand un script habille les fenêtres de REAPER.
+
 ## 1.20.2 (25 déc. 2026)
 - Coin de la fenêtre tiré à la souris : Octopus garde ses proportions, sans bande noire autour. À la réouverture du projet, la fenêtre a exactement la taille laissée (tirée surtout en largeur, elle se rouvrait plus grande).
 
